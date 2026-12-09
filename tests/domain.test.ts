@@ -1,0 +1,256 @@
+import { describe, expect, it } from 'vitest';
+import {
+  exportHistoryCsv,
+  parseBackupJson,
+  serializeBackupJson,
+} from '../src/domain/backup';
+import { addDays, diffDays, makeEntryId, startOfWeek } from '../src/domain/dates';
+import { computeHabitStats } from '../src/domain/scoring';
+import { createDemoDataset } from '../src/domain/seed';
+import { DEFAULT_SETTINGS } from '../src/domain/types';
+import type { Habit, HabitEntry } from '../src/domain/types';
+
+function makeHabit(overrides: Partial<Habit> = {}): Habit {
+  return {
+    id: 'h1',
+    name: 'Meditar',
+    type: 'boolean',
+    color: 'sage',
+    timeOfDay: 'morning',
+    frequency: { kind: 'daily' },
+    sortOrder: 0,
+    archived: false,
+    createdAt: '2026-01-01',
+    ...overrides,
+  };
+}
+
+function makeDone(habitId: string, date: string, extras: Partial<HabitEntry> = {}): HabitEntry {
+  return {
+    id: makeEntryId(habitId, date),
+    habitId,
+    date,
+    status: 'done',
+    updatedAt: '2026-01-01T10:00:00.000Z',
+    ...extras,
+  };
+}
+
+describe('dates utilities', () => {
+  it('adds and diffs calendar days without timezone drift', () => {
+    expect(addDays('2026-01-31', 1)).toBe('2026-02-01');
+    expect(addDays('2026-03-01', -1)).toBe('2026-02-28');
+    expect(diffDays('2026-01-01', '2026-01-14')).toBe(13);
+  });
+
+  it('computes startOfWeek correctly for Monday and Sunday starts', () => {
+    // 2026-12-09 is a Wednesday
+    expect(startOfWeek('2026-12-09', 1)).toBe('2026-12-07'); // Monday
+    expect(startOfWeek('2026-12-09', 0)).toBe('2026-12-06'); // Sunday
+  });
+});
+
+describe('Loop EMA habit strength scoring', () => {
+  it('reaches ~50% after 13 consecutive daily completions and ~80% after 30', () => {
+    const habit = makeHabit({ createdAt: '2026-01-01' });
+    const entries13 = Array.from({ length: 13 }, (_, i) =>
+      makeDone('h1', addDays('2026-01-01', i)),
+    );
+    const stats13 = computeHabitStats(habit, entries13, { today: '2026-01-13' });
+    expect(stats13.scorePercent).toBe(50);
+    expect(stats13.currentStreak).toBe(13);
+    expect(stats13.bestStreak).toBe(13);
+
+    const entries30 = Array.from({ length: 30 }, (_, i) =>
+      makeDone('h1', addDays('2026-01-01', i)),
+    );
+    const stats30 = computeHabitStats(habit, entries30, { today: '2026-01-30' });
+    expect(stats30.scorePercent).toBe(80);
+    expect(stats30.currentStreak).toBe(30);
+  });
+
+  it('does not penalize today prematurely when unlogged', () => {
+    const habit = makeHabit({ createdAt: '2026-01-01' });
+    const entries = Array.from({ length: 13 }, (_, i) =>
+      makeDone('h1', addDays('2026-01-01', i)),
+    );
+    // On day 14, today is not logged yet
+    const stats = computeHabitStats(habit, entries, { today: '2026-01-14' });
+    expect(stats.scorePercent).toBe(50);
+    expect(stats.currentStreak).toBe(13);
+  });
+
+  it('freezes score and bridges streak on Pulado / Descanso (skipped) days', () => {
+    const habit = makeHabit({ createdAt: '2026-01-01' });
+    const entries: HabitEntry[] = [
+      makeDone('h1', '2026-01-01'),
+      makeDone('h1', '2026-01-02'),
+      makeDone('h1', '2026-01-03'),
+      {
+        id: makeEntryId('h1', '2026-01-04'),
+        habitId: 'h1',
+        date: '2026-01-04',
+        status: 'skipped',
+        note: 'Dia de viagem',
+        updatedAt: '2026-01-04T10:00:00.000Z',
+      },
+      makeDone('h1', '2026-01-05'),
+    ];
+
+    const statsBeforeSkip = computeHabitStats(habit, entries.slice(0, 3), {
+      today: '2026-01-03',
+    });
+    const statsOnSkip = computeHabitStats(habit, entries.slice(0, 4), {
+      today: '2026-01-04',
+    });
+    const statsAfterSkip = computeHabitStats(habit, entries, {
+      today: '2026-01-05',
+    });
+
+    // Score strictly frozen on skipped day
+    expect(statsOnSkip.score).toBeCloseTo(statsBeforeSkip.score, 6);
+    // Streak bridged (not reset, not inflated)
+    expect(statsOnSkip.currentStreak).toBe(3);
+    expect(statsAfterSkip.currentStreak).toBe(4);
+    expect(statsAfterSkip.totalDone).toBe(4);
+    expect(statsAfterSkip.totalSkipped).toBe(1);
+    expect(statsAfterSkip.notesTimeline).toHaveLength(1);
+  });
+
+  it('handles weekday-specific habits without dipping on rest days', () => {
+    // Mon (1), Wed (3), Fri (5). 2026-01-05 is Monday
+    const habit = makeHabit({
+      createdAt: '2026-01-05',
+      frequency: { kind: 'weekdays', days: [1, 3, 5] },
+    });
+    const entries = [
+      makeDone('h1', '2026-01-05'), // Mon
+      makeDone('h1', '2026-01-07'), // Wed
+      makeDone('h1', '2026-01-09'), // Fri
+    ];
+    const statsWed = computeHabitStats(habit, entries.slice(0, 2), {
+      today: '2026-01-07',
+    });
+    const statsThu = computeHabitStats(habit, entries.slice(0, 2), {
+      today: '2026-01-08', // Thu rest day
+    });
+    expect(statsThu.score).toBeCloseTo(statsWed.score, 6);
+    expect(statsThu.evaluationsByDate['2026-01-08'].state).toBe('rest');
+
+    const statsSun = computeHabitStats(habit, entries, {
+      today: '2026-01-11', // Sun rest day
+    });
+    expect(statsSun.currentStreak).toBe(3);
+    expect(statsSun.scorePercent).toBeGreaterThan(20);
+  });
+
+  it('handles times_per_week habits responsively and respects weekly quota', () => {
+    // Week starting Mon 2026-01-05: 3x per week
+    const habit = makeHabit({
+      createdAt: '2026-01-05',
+      frequency: { kind: 'times_per_week', count: 3 },
+    });
+    const entries = [
+      makeDone('h1', '2026-01-05'),
+      makeDone('h1', '2026-01-07'),
+      makeDone('h1', '2026-01-10'),
+    ];
+    const statsEndOfWeek = computeHabitStats(habit, entries, {
+      today: '2026-01-11',
+      weekStartsOn: 1,
+    });
+    expect(statsEndOfWeek.currentStreak).toBe(3);
+    expect(statsEndOfWeek.currentWeekDone).toBe(3);
+    expect(statsEndOfWeek.currentWeekTarget).toBe(3);
+    expect(statsEndOfWeek.evaluationsByDate['2026-01-11'].state).toBe('rest');
+  });
+
+  it('evaluates numeric habits for both at_least and at_most targets', () => {
+    const water = makeHabit({
+      id: 'water',
+      type: 'numeric',
+      targetValue: 2,
+      targetType: 'at_least',
+      unit: 'L',
+      createdAt: '2026-01-01',
+    });
+    const waterEntries: HabitEntry[] = [
+      {
+        id: makeEntryId('water', '2026-01-01'),
+        habitId: 'water',
+        date: '2026-01-01',
+        status: 'partial',
+        value: 1,
+        updatedAt: '2026-01-01T12:00:00Z',
+      },
+      {
+        id: makeEntryId('water', '2026-01-02'),
+        habitId: 'water',
+        date: '2026-01-02',
+        status: 'done',
+        value: 2.5,
+        updatedAt: '2026-01-02T12:00:00Z',
+      },
+    ];
+    const waterStats = computeHabitStats(water, waterEntries, { today: '2026-01-02' });
+    expect(waterStats.evaluationsByDate['2026-01-01'].state).toBe('partial');
+    expect(waterStats.evaluationsByDate['2026-01-01'].ratio).toBe(0.5);
+    expect(waterStats.evaluationsByDate['2026-01-02'].state).toBe('done');
+    expect(waterStats.totalValue).toBe(3.5);
+
+    const coffee = makeHabit({
+      id: 'coffee',
+      type: 'numeric',
+      targetValue: 2,
+      targetType: 'at_most',
+      unit: 'xíc',
+      createdAt: '2026-01-01',
+    });
+    const coffeeEntries: HabitEntry[] = [
+      {
+        id: makeEntryId('coffee', '2026-01-01'),
+        habitId: 'coffee',
+        date: '2026-01-01',
+        status: 'done',
+        value: 2,
+        updatedAt: '2026-01-01T12:00:00Z',
+      },
+      {
+        id: makeEntryId('coffee', '2026-01-02'),
+        habitId: 'coffee',
+        date: '2026-01-02',
+        status: 'partial',
+        value: 3,
+        updatedAt: '2026-01-02T12:00:00Z',
+      },
+    ];
+    const coffeeStats = computeHabitStats(coffee, coffeeEntries, { today: '2026-01-02' });
+    expect(coffeeStats.evaluationsByDate['2026-01-01'].state).toBe('done');
+    expect(coffeeStats.evaluationsByDate['2026-01-02'].state).toBe('partial');
+    expect(coffeeStats.evaluationsByDate['2026-01-02'].ratio).toBe(0.5);
+  });
+});
+
+describe('backup JSON and CSV export', () => {
+  it('round-trips demo dataset cleanly via JSON and produces valid UTF-8 CSV', () => {
+    const demo = createDemoDataset('2026-12-09');
+    const json = serializeBackupJson(demo.habits, demo.entries, DEFAULT_SETTINGS);
+    const parsed = parseBackupJson(json);
+
+    expect(parsed.habits.length).toBe(demo.habits.length);
+    expect(parsed.entries.length).toBe(demo.entries.length);
+    expect(parsed.settings?.todayOnRight).toBe(true);
+
+    const csv = exportHistoryCsv(demo.habits, demo.entries);
+    expect(csv.startsWith('\uFEFFdata,habito,periodo,tipo,status,valor,meta,unidade,nota')).toBe(
+      true,
+    );
+    expect(csv).toContain('Pulado');
+    expect(csv).toContain('Meditar 10 min');
+  });
+
+  it('rejects malformed backup JSON with friendly error', () => {
+    expect(() => parseBackupJson('not json')).toThrow(/inválido/i);
+    expect(() => parseBackupJson('{"schemaVersion":99}')).toThrow(/não reconhecido/i);
+  });
+});
