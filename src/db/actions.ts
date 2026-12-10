@@ -65,20 +65,71 @@ export async function createHabit(draft: HabitDraft): Promise<Habit> {
 }
 
 export async function updateHabit(id: string, draft: HabitDraft): Promise<void> {
-  await db.habits.update(id, {
-    name: draft.name.trim(),
-    question: draft.question?.trim() || undefined,
-    type: draft.type,
-    color: draft.color,
-    timeOfDay: draft.timeOfDay,
-    frequency: draft.frequency,
-    targetValue: draft.type === 'numeric' ? (draft.targetValue ?? 1) : undefined,
-    targetType: draft.type === 'numeric' ? (draft.targetType ?? 'at_least') : undefined,
-    unit: draft.type === 'numeric' ? draft.unit?.trim() || undefined : undefined,
-    quickStep:
-      draft.type === 'numeric' && draft.quickStep && draft.quickStep > 0
-        ? draft.quickStep
-        : undefined,
+  await db.transaction('rw', db.habits, db.entries, async () => {
+    const existing = await db.habits.get(id);
+    if (!existing) return;
+
+    const updated: Habit = {
+      ...existing,
+      name: draft.name.trim(),
+      question: draft.question?.trim() || undefined,
+      type: draft.type,
+      color: draft.color,
+      timeOfDay: draft.timeOfDay,
+      frequency: draft.frequency,
+      targetValue: draft.type === 'numeric' ? (draft.targetValue ?? 1) : undefined,
+      targetType: draft.type === 'numeric' ? (draft.targetType ?? 'at_least') : undefined,
+      unit: draft.type === 'numeric' ? draft.unit?.trim() || undefined : undefined,
+      quickStep:
+        draft.type === 'numeric' && draft.quickStep && draft.quickStep > 0
+          ? draft.quickStep
+          : undefined,
+    };
+
+    await db.habits.put(updated);
+
+    const scoringSpecChanged =
+      existing.type !== updated.type ||
+      existing.targetValue !== updated.targetValue ||
+      existing.targetType !== updated.targetType;
+
+    if (scoringSpecChanged) {
+      const habitEntries = await db.entries.where('habitId').equals(id).toArray();
+      const toPut: HabitEntry[] = [];
+      const toDelete: string[] = [];
+      for (const entry of habitEntries) {
+        if (entry.status === 'skipped' || entry.status === 'none') continue;
+        if (updated.type === 'numeric') {
+          if (entry.value !== undefined) {
+            const derived = deriveEntryStatus(updated, entry.value);
+            const nextStatus: EntryStatus = derived ?? 'none';
+            if (nextStatus === 'none' && !entry.note?.trim()) {
+              toDelete.push(entry.id);
+            } else if (nextStatus !== entry.status) {
+              toPut.push({
+                ...entry,
+                status: nextStatus,
+                value: nextStatus === 'none' ? undefined : entry.value,
+              });
+            }
+          }
+        } else {
+          // Converted numeric -> boolean: keep done, clear partial (preserving notes)
+          const nextStatus: EntryStatus = entry.status === 'done' ? 'done' : 'none';
+          if (nextStatus === 'none' && !entry.note?.trim()) {
+            toDelete.push(entry.id);
+          } else if (nextStatus !== entry.status || entry.value !== undefined) {
+            toPut.push({ ...entry, status: nextStatus, value: undefined });
+          }
+        }
+      }
+      if (toPut.length > 0) {
+        await db.entries.bulkPut(toPut);
+      }
+      if (toDelete.length > 0) {
+        await db.entries.bulkDelete(toDelete);
+      }
+    }
   });
 }
 
@@ -105,21 +156,22 @@ export async function moveHabitOrder(
 
   const targetId = scopedHabitIds[swapIndex];
   await db.transaction('rw', db.habits, async () => {
-    const a = await db.habits.get(habitId);
-    const b = await db.habits.get(targetId);
-    if (!a || !b) return;
-    if (a.sortOrder === b.sortOrder) {
-      // Normalize orders within scope
-      const reordered = [...scopedHabitIds];
-      reordered[index] = targetId;
-      reordered[swapIndex] = habitId;
-      await Promise.all(
-        reordered.map((id, idx) => db.habits.update(id, { sortOrder: idx })),
-      );
-    } else {
-      await db.habits.update(a.id, { sortOrder: b.sortOrder });
-      await db.habits.update(b.id, { sortOrder: a.sortOrder });
-    }
+    const all = await db.habits.orderBy('sortOrder').toArray();
+    const posA = all.findIndex((h) => h.id === habitId);
+    const posB = all.findIndex((h) => h.id === targetId);
+    if (posA === -1 || posB === -1) return;
+
+    // Swap positions in the global sequence and write clean unique 0..N-1 orders
+    const reordered = [...all];
+    const tmp = reordered[posA];
+    reordered[posA] = reordered[posB];
+    reordered[posB] = tmp;
+
+    await Promise.all(
+      reordered.map((h, idx) =>
+        h.sortOrder !== idx ? db.habits.update(h.id, { sortOrder: idx }) : Promise.resolve(0),
+      ),
+    );
   });
 }
 
@@ -229,10 +281,20 @@ export async function importBackupData(
     if (parsed.entries.length > 0) {
       await db.entries.bulkPut(parsed.entries);
     }
-    if (parsed.settings && mode === 'replace') {
+    const existingSettings = await db.settings.get(SETTINGS_DOC_KEY);
+    const currentSettings = {
+      ...DEFAULT_SETTINGS,
+      ...((existingSettings?.value as Partial<AppSettings> | undefined) ?? {}),
+    };
+    if (mode === 'replace') {
       await db.settings.put({
         key: SETTINGS_DOC_KEY,
-        value: { ...DEFAULT_SETTINGS, ...parsed.settings },
+        value: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}), demoMode: false },
+      });
+    } else if (currentSettings.demoMode) {
+      await db.settings.put({
+        key: SETTINGS_DOC_KEY,
+        value: { ...currentSettings, demoMode: false },
       });
     }
   });
@@ -240,17 +302,59 @@ export async function importBackupData(
 
 export async function loadDemoData(): Promise<void> {
   const demo = createDemoDataset();
-  await db.transaction('rw', db.habits, db.entries, async () => {
+  await db.transaction('rw', db.habits, db.entries, db.settings, async () => {
     await db.entries.clear();
     await db.habits.clear();
     await db.habits.bulkPut(demo.habits);
     await db.entries.bulkPut(demo.entries);
+
+    const existing = await db.settings.get(SETTINGS_DOC_KEY);
+    const current = {
+      ...DEFAULT_SETTINGS,
+      ...((existing?.value as Partial<AppSettings> | undefined) ?? {}),
+    };
+    await db.settings.put({
+      key: SETTINGS_DOC_KEY,
+      value: { ...current, demoMode: true },
+    });
   });
 }
 
+export async function clearDemoHabitsOnly(): Promise<number> {
+  let removedCount = 0;
+  await db.transaction('rw', db.habits, db.entries, db.settings, async () => {
+    const demoHabits = await db.habits.filter((h) => h.id.startsWith('demo-')).toArray();
+    const demoIds = demoHabits.map((h) => h.id);
+    removedCount = demoIds.length;
+    if (demoIds.length > 0) {
+      await db.entries.where('habitId').anyOf(demoIds).delete();
+      await db.habits.bulkDelete(demoIds);
+    }
+    const existing = await db.settings.get(SETTINGS_DOC_KEY);
+    const current = {
+      ...DEFAULT_SETTINGS,
+      ...((existing?.value as Partial<AppSettings> | undefined) ?? {}),
+    };
+    await db.settings.put({
+      key: SETTINGS_DOC_KEY,
+      value: { ...current, demoMode: false },
+    });
+  });
+  return removedCount;
+}
+
 export async function clearAllData(): Promise<void> {
-  await db.transaction('rw', db.habits, db.entries, async () => {
+  await db.transaction('rw', db.habits, db.entries, db.settings, async () => {
     await db.entries.clear();
     await db.habits.clear();
+    const existing = await db.settings.get(SETTINGS_DOC_KEY);
+    const current = {
+      ...DEFAULT_SETTINGS,
+      ...((existing?.value as Partial<AppSettings> | undefined) ?? {}),
+    };
+    await db.settings.put({
+      key: SETTINGS_DOC_KEY,
+      value: { ...current, demoMode: false },
+    });
   });
 }

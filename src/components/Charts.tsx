@@ -145,10 +145,26 @@ export function ScoreAreaChart({ history, color }: ScoreAreaChartProps) {
       <div className="chart-svg-wrap">
         <svg
           className="chart-svg"
+          style={{ touchAction: 'pan-y' }}
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label="Gráfico de evolução da força do hábito"
           onMouseLeave={() => setHoverIdx(null)}
+          onPointerDown={(e) => {
+            if (coords.length === 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const svgX = ((e.clientX - rect.left) / rect.width) * width;
+            const norm = Math.max(0, Math.min(1, (svgX - padLeft) / plotW));
+            setHoverIdx(Math.round(norm * (coords.length - 1)));
+          }}
+          onPointerMove={(e) => {
+            if (coords.length === 0) return;
+            if (e.pointerType === 'touch' && e.buttons === 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const svgX = ((e.clientX - rect.left) / rect.width) * width;
+            const norm = Math.max(0, Math.min(1, (svgX - padLeft) / plotW));
+            setHoverIdx(Math.round(norm * (coords.length - 1)));
+          }}
         >
           <defs>
             <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -351,15 +367,18 @@ export function AnnualHeatmap({
       <div ref={scrollRef} className="heatmap-scroll">
         <div style={{ display: 'inline-block', minWidth: 'max-content' }}>
           <div className="heatmap-months-row">
-            {monthHeaders.map((m) => (
-              <span
-                key={`${m.colIndex}-${m.label}`}
-                className="heatmap-month-label"
-                style={{ left: m.colIndex * 17 }}
-              >
-                {m.label}
-              </span>
-            ))}
+            <span className="heatmap-months-corner" aria-hidden="true" />
+            <div className="heatmap-months-track">
+              {monthHeaders.map((m) => (
+                <span
+                  key={`${m.colIndex}-${m.label}`}
+                  className="heatmap-month-label"
+                  style={{ left: m.colIndex * 17 }}
+                >
+                  {m.label}
+                </span>
+              ))}
+            </div>
           </div>
 
           <div className="heatmap-body">

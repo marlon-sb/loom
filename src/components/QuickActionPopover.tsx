@@ -32,6 +32,7 @@ export function QuickActionPopover({
     return '';
   });
   const [note, setNote] = useState<string>(entry?.note ?? '');
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const step = habit.quickStep && habit.quickStep > 0 ? habit.quickStep : 1;
@@ -54,6 +55,7 @@ export function QuickActionPopover({
 
   const adjustValue = (delta: number) => {
     setMode('active');
+    setValidationError(null);
     const current = parseNumeric(numericText) ?? 0;
     const next = Math.max(0, Math.round((current + delta) * 1000) / 1000);
     setNumericText(String(next).replace('.', ','));
@@ -61,12 +63,28 @@ export function QuickActionPopover({
 
   const setQuickNumeric = (val: number) => {
     setMode('active');
+    setValidationError(null);
     setNumericText(String(val).replace('.', ','));
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (saving) return;
+
+    if (habit.type === 'numeric' && mode === 'active') {
+      const trimmed = numericText.trim();
+      const parsed = parseNumeric(trimmed);
+      if (trimmed !== '' && parsed === undefined) {
+        setValidationError('Digite um número válido (ex.: 2 ou 1,5).');
+        return;
+      }
+      if (trimmed === '' && !note.trim()) {
+        setValidationError('Informe um valor ou escolha Pulado / Limpar.');
+        return;
+      }
+    }
+
+    setValidationError(null);
     setSaving(true);
     try {
       if (mode === 'skipped') {
@@ -127,139 +145,158 @@ export function QuickActionPopover({
         </div>
 
         <div className="status-pills" role="group" aria-label="Status do dia">
-          <button
-            id="btn-status-done"
-            type="button"
-            className={`status-pill-btn${mode === 'active' ? ' is-done' : ''}`}
-            onClick={() => setMode('active')}
-          >
-            <Check size={16} />
-            <span>{habit.type === 'numeric' ? 'Registrar' : 'Feito'}</span>
-          </button>
+            <button
+              id="btn-status-done"
+              type="button"
+              className={`status-pill-btn${mode === 'active' ? ' is-done' : ''}`}
+              onClick={() => {
+                setMode('active');
+                setValidationError(null);
+              }}
+            >
+              <Check size={16} />
+              <span>{habit.type === 'numeric' ? 'Registrar' : 'Feito'}</span>
+            </button>
 
-          <button
-            id="btn-status-skip"
-            type="button"
-            className={`status-pill-btn${mode === 'skipped' ? ' is-skipped' : ''}`}
-            onClick={() => setMode('skipped')}
-          >
-            <Pause size={15} />
-            <span>Pulado</span>
-          </button>
+            <button
+              id="btn-status-skip"
+              type="button"
+              className={`status-pill-btn${mode === 'skipped' ? ' is-skipped' : ''}`}
+              onClick={() => {
+                setMode('skipped');
+                setValidationError(null);
+              }}
+            >
+              <Pause size={15} />
+              <span>Pulado</span>
+            </button>
 
-          <button
-            id="btn-status-clear"
-            type="button"
-            className={`status-pill-btn${mode === 'none' ? ' is-none' : ''}`}
-            onClick={() => {
-              setMode('none');
-              setNumericText('');
-            }}
-          >
-            <RotateCcw size={15} />
-            <span>Limpar</span>
-          </button>
-        </div>
+            <button
+              id="btn-status-clear"
+              type="button"
+              className={`status-pill-btn${mode === 'none' ? ' is-none' : ''}`}
+              onClick={() => {
+                setMode('none');
+                setNumericText('');
+                setValidationError(null);
+              }}
+            >
+              <RotateCcw size={15} />
+              <span>Limpar</span>
+            </button>
+          </div>
 
-        {habit.type === 'numeric' && mode === 'active' ? (
-          <div className="numeric-editor">
-            <div className="numeric-stepper-row">
-              <button
-                id="btn-numeric-minus"
-                type="button"
-                className="step-btn"
-                aria-label={`Diminuir ${step}`}
-                onClick={() => adjustValue(-step)}
-              >
-                <Minus size={17} />
-              </button>
-              <div className="numeric-input-box">
-                <input
-                  id="input-numeric-value"
-                  type="text"
-                  inputMode="decimal"
-                  className="numeric-input tabular"
-                  placeholder="0"
-                  value={numericText}
-                  onChange={(e) => setNumericText(e.target.value)}
-                  autoFocus
-                />
-                {habit.unit ? (
-                  <span className="numeric-unit-suffix">{habit.unit}</span>
-                ) : null}
-              </div>
-              <button
-                id="btn-numeric-plus"
-                type="button"
-                className="step-btn"
-                aria-label={`Aumentar ${step}`}
-                onClick={() => adjustValue(step)}
-              >
-                <Plus size={17} />
-              </button>
-            </div>
-
-            <div className="numeric-quick-chips">
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {habit.type === 'numeric' && mode === 'active' ? (
+            <div className="numeric-editor">
+              <div className="numeric-stepper-row">
                 <button
+                  id="btn-numeric-minus"
                   type="button"
-                  className="quick-chip tabular"
+                  className="step-btn"
+                  aria-label={`Diminuir ${step}`}
+                  onClick={() => adjustValue(-step)}
+                >
+                  <Minus size={17} />
+                </button>
+                <div className="numeric-input-box">
+                  <input
+                    id="input-numeric-value"
+                    type="text"
+                    inputMode="decimal"
+                    className="numeric-input tabular"
+                    placeholder="—"
+                    value={numericText}
+                    onChange={(e) => {
+                      setNumericText(e.target.value);
+                      setValidationError(null);
+                    }}
+                    autoFocus
+                  />
+                  {habit.unit ? (
+                    <span className="numeric-unit-suffix">{habit.unit}</span>
+                  ) : null}
+                </div>
+                <button
+                  id="btn-numeric-plus"
+                  type="button"
+                  className="step-btn"
+                  aria-label={`Aumentar ${step}`}
                   onClick={() => adjustValue(step)}
                 >
-                  +{formatCompactNumber(step)}
+                  <Plus size={17} />
                 </button>
-                <button
-                  type="button"
-                  className="quick-chip is-goal tabular"
-                  onClick={() => setQuickNumeric(target)}
-                >
-                  Meta: {formatNumericGoal(habit)}
-                </button>
-                {habit.targetType === 'at_most' ? (
+              </div>
+
+              <div className="numeric-quick-chips">
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="quick-chip tabular"
-                    onClick={() => setQuickNumeric(0)}
+                    onClick={() => adjustValue(step)}
                   >
-                    0 {habit.unit ?? ''}
+                    +{formatCompactNumber(step)}
                   </button>
-                ) : null}
+                  <button
+                    type="button"
+                    className="quick-chip is-goal tabular"
+                    onClick={() => setQuickNumeric(target)}
+                  >
+                    Meta: {formatNumericGoal(habit)}
+                  </button>
+                  {habit.targetType === 'at_most' ? (
+                    <button
+                      type="button"
+                      className="quick-chip tabular"
+                      onClick={() => setQuickNumeric(0)}
+                    >
+                      0 {habit.unit ?? ''}
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {mode === 'skipped' ? (
-          <p className="popover-skip-hint">
-            <strong>Dia de descanso:</strong> preserva sua sequência atual e congela a força do
-            hábito sem penalizar.
-          </p>
-        ) : null}
+          {mode === 'skipped' ? (
+            <p className="popover-skip-hint">
+              <strong>Dia de descanso:</strong> preserva sua sequência atual e congela a força do
+              hábito sem penalizar.
+            </p>
+          ) : null}
 
-        <div className="note-field-wrap">
-          <label className="field-label" htmlFor="input-checkin-note">
-            <span>Nota rápida</span>
-            <span className="field-label-hint">Opcional</span>
-          </label>
-          <textarea
-            id="input-checkin-note"
-            className="text-area"
-            placeholder={
-              mode === 'skipped'
-                ? 'Ex.: Dia de viagem, recuperação muscular...'
-                : 'Ex.: Como foi? O que ajudou ou atrapalhou hoje?'
-            }
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.currentTarget.form?.requestSubmit();
+          <div className="note-field-wrap">
+            <label className="field-label" htmlFor="input-checkin-note">
+              <span>Nota rápida</span>
+              <span className="field-label-hint">Opcional</span>
+            </label>
+            <textarea
+              id="input-checkin-note"
+              className="text-area"
+              placeholder={
+                mode === 'skipped'
+                  ? 'Ex.: Dia de viagem, recuperação muscular...'
+                  : 'Ex.: Como foi? O que ajudou ou atrapalhou hoje?'
               }
-            }}
-          />
-        </div>
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value);
+                setValidationError(null);
+              }}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+            />
+          </div>
 
-        <div className="popover-actions">
+          {validationError ? (
+            <p role="alert" style={{ color: 'var(--danger)', fontSize: '0.8rem', fontWeight: 500 }}>
+              {validationError}
+            </p>
+          ) : null}
+
+          <div className="popover-actions">
           <button type="button" className="secondary-btn" onClick={onClose}>
             Cancelar
           </button>

@@ -429,9 +429,10 @@ export function computeHabitStats(
       } else if (ev.isPartial) {
         state = 'partial';
         expected = !quotaAlreadyMet;
-        score = Math.max(score, score * multiplier + ev.ratio * (1 - multiplier));
         if (isMarkedMissedSlot && !isToday) {
           score = score * multiplier + ev.ratio * (1 - multiplier);
+        } else {
+          score = Math.max(score, score * multiplier + ev.ratio * (1 - multiplier));
         }
       } else if (isMarkedMissedSlot) {
         state = 'missed';
@@ -475,15 +476,11 @@ export function computeHabitStats(
     const preDates = dateRange(options.evaluateFrom, addDays(startDate, -1));
     for (const d of preDates) {
       if (!evaluationsByDate[d]) {
-        const expectedOnWeekday =
-          habit.frequency.kind === 'weekdays'
-            ? habit.frequency.days.includes(getWeekday(d))
-            : habit.frequency.kind === 'daily';
         evaluationsByDate[d] = {
           date: d,
-          state: expectedOnWeekday ? 'missed' : 'rest',
+          state: 'rest',
           ratio: 0,
-          expected: expectedOnWeekday,
+          expected: false,
         };
       }
     }

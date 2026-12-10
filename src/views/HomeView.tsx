@@ -10,9 +10,11 @@ import {
   List,
   Moon,
   Plus,
+  RotateCcw,
   Sparkles,
   Sun,
   Sunrise,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { DayCell } from '../components/DayCell';
@@ -26,7 +28,6 @@ import {
   formatMonthShortPt,
   formatMonthYearPt,
   formatWeekdayShort,
-  getCurrentTimeOfDay,
 } from '../domain/dates';
 import { formatNumericGoal } from '../domain/format';
 import type {
@@ -42,6 +43,10 @@ interface HomeViewProps {
   statsByHabitId: Record<string, HabitStats>;
   settings: AppSettings;
   today: string;
+  currentPeriod: Exclude<TimeOfDay, 'anytime'>;
+  shortcutsDisabled: boolean;
+  showDemoBanner: boolean;
+  hasPersonalHabits: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
   onQuickToggle: (habit: Habit, date: string) => void;
   onOpenPopover: (habit: Habit, date: string) => void;
@@ -49,6 +54,9 @@ interface HomeViewProps {
   onMoveHabit: (habitId: string, dir: 'up' | 'down', scopedIds: string[]) => void;
   onNewHabit: () => void;
   onLoadDemo: () => void;
+  onClearAllDemo: () => void;
+  onRemoveDemoOnly: () => void;
+  onDismissDemoBanner: () => void;
 }
 
 function useVisibleDayCount(): number {
@@ -89,6 +97,10 @@ export function HomeView({
   statsByHabitId,
   settings,
   today,
+  currentPeriod,
+  shortcutsDisabled,
+  showDemoBanner,
+  hasPersonalHabits,
   onChangeViewMode,
   onQuickToggle,
   onOpenPopover,
@@ -96,17 +108,19 @@ export function HomeView({
   onMoveHabit,
   onNewHabit,
   onLoadDemo,
+  onClearAllDemo,
+  onRemoveDemoOnly,
+  onDismissDemoBanner,
 }: HomeViewProps) {
   const visibleCount = useVisibleDayCount();
   const [endOffsetDays, setEndOffsetDays] = useState(0); // 0 = ends at today; negative = past
   const [collapsedPeriods, setCollapsedPeriods] = useState<Record<string, boolean>>({});
   const [reorderMode, setReorderMode] = useState(false);
 
-  const currentPeriod = getCurrentTimeOfDay();
-
-  // Keyboard navigation for shifting weeks cleanly
+  // Keyboard navigation for shifting weeks cleanly (disabled while modals/popovers are open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shortcutsDisabled) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -125,7 +139,7 @@ export function HomeView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [visibleCount]);
+  }, [visibleCount, shortcutsDisabled]);
 
   const visibleDates = useMemo(() => {
     const endDate = addDays(today, endOffsetDays);
@@ -160,7 +174,12 @@ export function HomeView({
         dueOrActive += 1;
       }
     }
-    const pct = dueOrActive > 0 ? Math.round((done / dueOrActive) * 100) : 0;
+    const pct =
+      dueOrActive > 0
+        ? Math.round((done / dueOrActive) * 100)
+        : skipped > 0
+          ? 100
+          : 0;
     return { dueOrActive, done, skipped, pct };
   }, [activeHabits, statsByHabitId, today]);
 
@@ -169,16 +188,19 @@ export function HomeView({
       const items = activeHabits.filter((h) => h.timeOfDay === period);
       let periodDone = 0;
       let periodTotal = 0;
+      let periodSkipped = 0;
       for (const h of items) {
         const ev = statsByHabitId[h.id]?.evaluationsByDate[today];
         if (ev?.state === 'done') {
           periodDone += 1;
           periodTotal += 1;
-        } else if (ev?.state !== 'rest' && ev?.state !== 'skipped') {
+        } else if (ev?.state === 'skipped') {
+          periodSkipped += 1;
+        } else if (ev?.state !== 'rest') {
           periodTotal += 1;
         }
       }
-      return { period, items, periodDone, periodTotal };
+      return { period, items, periodDone, periodTotal, periodSkipped };
     }).filter((g) => g.items.length > 0);
   }, [activeHabits, statsByHabitId, today]);
 
@@ -313,19 +335,70 @@ export function HomeView({
 
   return (
     <div>
+      {showDemoBanner ? (
+        <aside className="demo-banner" aria-label="Modo exemplo">
+          <div className="demo-banner-copy">
+            <Sparkles size={15} className="demo-banner-icon" aria-hidden="true" />
+            <span>
+              <strong>Modo exemplo</strong>
+              {hasPersonalHabits
+                ? ' — hábitos simulados ainda estão na lista.'
+                : ' — explorando com dados simulados.'}
+            </span>
+          </div>
+          <div className="demo-banner-actions">
+            {hasPersonalHabits ? (
+              <button
+                id="btn-exit-demo-only"
+                type="button"
+                className="demo-banner-btn is-primary"
+                onClick={onRemoveDemoOnly}
+              >
+                <RotateCcw size={13} />
+                <span>Remover só exemplos</span>
+              </button>
+            ) : (
+              <button
+                id="btn-exit-demo-clean"
+                type="button"
+                className="demo-banner-btn is-primary"
+                onClick={onClearAllDemo}
+              >
+                <RotateCcw size={13} />
+                <span>Começar do zero</span>
+              </button>
+            )}
+            <button
+              id="btn-dismiss-demo"
+              type="button"
+              className="demo-banner-dismiss"
+              title="Manter hábitos atuais e ocultar aviso"
+              aria-label="Ocultar aviso de modo exemplo"
+              onClick={onDismissDemoBanner}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </aside>
+      ) : null}
+
       {/* Daily editorial header */}
       <section className="day-overview">
         <div className="day-overview-top">
           <div>
             <h1 className="day-title">{formatFullDatePt(today)}</h1>
             <p className="day-subtitle tabular">
-              {todaySummary.done === todaySummary.dueOrActive && todaySummary.dueOrActive > 0
-                ? 'Todos os hábitos previstos para hoje foram concluídos.'
-                : `${todaySummary.done} de ${todaySummary.dueOrActive} hábitos concluídos hoje${
-                    todaySummary.skipped > 0
-                      ? ` · ${todaySummary.skipped} em descanso`
-                      : ''
-                  }`}
+              {todaySummary.dueOrActive === 0
+                ? todaySummary.skipped > 0
+                  ? 'Dia de descanso — nenhum hábito pendente hoje.'
+                  : 'Dia livre — nenhum hábito previsto para hoje.'
+                : todaySummary.done === todaySummary.dueOrActive
+                  ? 'Todos os hábitos previstos para hoje foram concluídos.'
+                  : `${todaySummary.done} de ${todaySummary.dueOrActive} hábitos concluídos hoje${
+                      todaySummary.skipped > 0
+                        ? ` · ${todaySummary.skipped} em descanso`
+                        : ''
+                    }`}
             </p>
           </div>
 
@@ -443,10 +516,16 @@ export function HomeView({
 
         {settings.viewMode === 'grouped' ? (
           <div>
-            {groupedHabits.map(({ period, items, periodDone, periodTotal }) => {
+            {groupedHabits.map(({ period, items, periodDone, periodTotal, periodSkipped }) => {
               const isCollapsed = Boolean(collapsedPeriods[period]);
               const isCurrent = period === currentPeriod;
               const scopedIds = items.map((h) => h.id);
+              const periodCounter =
+                periodTotal > 0
+                  ? `${periodDone}/${periodTotal}`
+                  : periodSkipped > 0
+                    ? 'Descanso'
+                    : 'Livre';
               return (
                 <div key={period} className="period-group">
                   <button
@@ -469,9 +548,7 @@ export function HomeView({
                       {isCurrent ? <span className="period-now-tag">· Agora</span> : null}
                     </span>
                     <span className="period-header-right tabular">
-                      <span>
-                        {periodDone}/{periodTotal}
-                      </span>
+                      <span>{periodCounter}</span>
                       <ChevronDown
                         size={15}
                         style={{

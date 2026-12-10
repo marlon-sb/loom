@@ -76,6 +76,10 @@ export function SettingsModal({
   };
 
   const handleExportCsv = () => {
+    if (entries.length === 0) {
+      onNotify('Ainda não há registros para exportar.');
+      return;
+    }
     const content = exportHistoryCsv(habits, entries);
     triggerFileDownload(
       content,
@@ -403,20 +407,29 @@ export function SettingsModal({
                   <span>Apagar tudo</span>
                 </button>
               ) : (
-                <button
-                  id="btn-clear-all-confirm"
-                  type="button"
-                  className="danger-btn"
-                  onClick={async () => {
-                    await onClearAll();
-                    setConfirmClear(false);
-                    onNotify('Todos os dados locais foram removidos.');
-                    onClose();
-                  }}
-                >
-                  <Trash2 size={15} />
-                  <span>Confirmar: apagar tudo</span>
-                </button>
+                <>
+                  <button
+                    id="btn-clear-all-confirm"
+                    type="button"
+                    className="danger-btn"
+                    onClick={async () => {
+                      await onClearAll();
+                      setConfirmClear(false);
+                      onNotify('Todos os dados locais foram removidos.');
+                      onClose();
+                    }}
+                  >
+                    <Trash2 size={15} />
+                    <span>Confirmar: apagar tudo</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => setConfirmClear(false)}
+                  >
+                    Cancelar
+                  </button>
+                </>
               )}
             </div>
           </div>

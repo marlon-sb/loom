@@ -16,6 +16,7 @@ interface DayCellProps {
 }
 
 const LONG_PRESS_MS = 420;
+const MOVE_CANCEL_PX = 8;
 
 export function DayCell({
   habit,
@@ -29,6 +30,7 @@ export function DayCell({
   const [popped, setPopped] = useState(false);
   const timerRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
+  const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
   const popTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -38,7 +40,7 @@ export function DayCell({
     };
   }, []);
 
-  const state = evaluation?.state ?? 'missed';
+  const state = evaluation?.state ?? (date < habit.createdAt ? 'rest' : 'missed');
   const entry = evaluation?.entry;
   const hasNote = Boolean(entry?.note && entry.note.trim().length > 0);
   const ratio = evaluation?.ratio ?? 0;
@@ -60,6 +62,7 @@ export function DayCell({
   };
 
   const clearLongPress = () => {
+    pointerOriginRef.current = null;
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -70,8 +73,10 @@ export function DayCell({
     if (e.button !== 0) return;
     longPressFiredRef.current = false;
     clearLongPress();
+    pointerOriginRef.current = { x: e.clientX, y: e.clientY };
     timerRef.current = window.setTimeout(() => {
       longPressFiredRef.current = true;
+      pointerOriginRef.current = null;
       if (habit.type === 'boolean' && requireLongPressForBoolean) {
         triggerPop();
         onQuickToggle(habit, date);
@@ -79,6 +84,17 @@ export function DayCell({
         onOpenPopover(habit, date);
       }
     }, LONG_PRESS_MS);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    const origin = pointerOriginRef.current;
+    if (!origin) return;
+    if (
+      Math.abs(e.clientX - origin.x) > MOVE_CANCEL_PX ||
+      Math.abs(e.clientY - origin.y) > MOVE_CANCEL_PX
+    ) {
+      clearLongPress();
+    }
   };
 
   const handlePointerUp = () => {
@@ -109,6 +125,10 @@ export function DayCell({
   const handleContextMenu = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     clearLongPress();
+    if (longPressFiredRef.current) {
+      longPressFiredRef.current = false;
+      return;
+    }
     onOpenPopover(habit, date);
   };
 
@@ -145,6 +165,7 @@ export function DayCell({
         aria-label={tooltip}
         aria-pressed={state === 'done'}
         onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerUp}

@@ -21,6 +21,7 @@ import {
   formatNumericGoal,
   formatStreakDays,
 } from '../domain/format';
+import { evaluateEntryValue } from '../domain/scoring';
 import type { Habit, HabitEntry, HabitStats } from '../domain/types';
 
 interface HabitDetailViewProps {
@@ -40,14 +41,15 @@ function formatEntryBadge(habit: Habit, entry: HabitEntry): { label: string; isD
   if (entry.status === 'none') {
     return { label: 'Nota', isDone: false };
   }
+  const ev = evaluateEntryValue(habit, entry);
   if (habit.type === 'numeric' && entry.value !== undefined) {
     const valText = `${formatCompactNumber(entry.value)}${habit.unit ? ` ${habit.unit}` : ''}`;
     return {
-      label: entry.status === 'done' ? `${valText} · Meta` : `${valText} · Parcial`,
-      isDone: entry.status === 'done',
+      label: ev.isDone ? `${valText} · Meta` : `${valText} · Parcial`,
+      isDone: ev.isDone,
     };
   }
-  return { label: 'Feito', isDone: true };
+  return ev.isDone ? { label: 'Feito', isDone: true } : { label: 'Nota', isDone: false };
 }
 
 export function HabitDetailView({

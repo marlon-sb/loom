@@ -166,6 +166,83 @@
   flex: 1;
 }
 
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  font-size: 0.82rem;
+  color: var(--ink-primary);
+}
+
+.demo-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.35;
+}
+
+.demo-banner-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.demo-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.demo-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.demo-banner-btn.is-primary {
+  background-color: var(--ink-primary);
+  color: var(--ink-inverse);
+}
+
+.demo-banner-btn:hover {
+  opacity: 0.9;
+}
+
+.demo-banner-btn:active {
+  transform: scale(0.97);
+}
+
+.demo-banner-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-secondary);
+  transition: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.demo-banner-dismiss:hover {
+  background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--ink-primary);
+}
+
 .day-overview {
   display: flex;
   flex-direction: column;
@@ -608,6 +685,7 @@
   justify-content: center;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   touch-action: manipulation;
   transition: transform var(--dur-fast) var(--ease-spring),
     background-color var(--dur-fast) var(--ease-out),
@@ -1659,13 +1737,28 @@
 .heatmap-months-row {
   display: flex;
   align-items: center;
-  margin-left: 28px;
+  gap: 6px;
   margin-bottom: 6px;
   font-size: 0.68rem;
   font-weight: 500;
   color: var(--ink-tertiary);
+  height: 15px;
+}
+
+.heatmap-months-corner {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  width: 26px;
+  height: 15px;
+  background-color: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.heatmap-months-track {
   position: relative;
   height: 15px;
+  flex: 1;
 }
 
 .heatmap-month-label {
@@ -1681,12 +1774,17 @@
 }
 
 .heatmap-wd-labels {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background-color: var(--bg-surface);
   display: grid;
   grid-template-rows: repeat(7, 14px);
   gap: 3px;
   font-size: 0.64rem;
   color: var(--ink-tertiary);
-  width: 22px;
+  width: 26px;
+  padding-right: 4px;
   flex-shrink: 0;
   line-height: 14px;
 }

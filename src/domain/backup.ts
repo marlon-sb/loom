@@ -169,13 +169,34 @@ export function parseBackupJson(rawText: string): ParsedBackupResult {
     });
   }
 
+  let sanitizedSettings: Partial<AppSettings> | undefined;
+  if (obj.settings && typeof obj.settings === 'object') {
+    const raw = obj.settings as Record<string, unknown>;
+    const clean: Partial<AppSettings> = {};
+    if (raw.theme === 'system' || raw.theme === 'light' || raw.theme === 'dark') {
+      clean.theme = raw.theme;
+    }
+    if (raw.viewMode === 'grouped' || raw.viewMode === 'list') {
+      clean.viewMode = raw.viewMode;
+    }
+    if (typeof raw.todayOnRight === 'boolean') {
+      clean.todayOnRight = raw.todayOnRight;
+    }
+    if (raw.weekStartsOn === 0 || raw.weekStartsOn === 1) {
+      clean.weekStartsOn = raw.weekStartsOn;
+    }
+    if (typeof raw.requireLongPressForBoolean === 'boolean') {
+      clean.requireLongPressForBoolean = raw.requireLongPressForBoolean;
+    }
+    if (Object.keys(clean).length > 0) {
+      sanitizedSettings = clean;
+    }
+  }
+
   return {
     habits,
     entries,
-    settings:
-      obj.settings && typeof obj.settings === 'object'
-        ? (obj.settings as Partial<AppSettings>)
-        : undefined,
+    settings: sanitizedSettings,
     exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : undefined,
   };
 }

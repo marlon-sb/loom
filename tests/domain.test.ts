@@ -253,4 +253,104 @@ describe('backup JSON and CSV export', () => {
     expect(() => parseBackupJson('not json')).toThrow(/inválido/i);
     expect(() => parseBackupJson('{"schemaVersion":99}')).toThrow(/não reconhecido/i);
   });
+
+  it('sanitizes invalid settings fields during JSON backup import', () => {
+    const payload = JSON.stringify({
+      schemaVersion: 1,
+      app: 'loom',
+      habits: [],
+      entries: [],
+      settings: {
+        theme: 'neon-invalid',
+        viewMode: 'list',
+        weekStartsOn: 9,
+        todayOnRight: false,
+        requireLongPressForBoolean: 'yes',
+      },
+    });
+    const parsed = parseBackupJson(payload);
+    expect(parsed.settings).toEqual({
+      viewMode: 'list',
+      todayOnRight: false,
+    });
+  });
 });
+
+describe('edge-case scoring regressions', () => {
+  it('marks pre-creation dates strictly as rest instead of missed', () => {
+    const habit = makeHabit({
+      createdAt: '2026-01-10',
+      frequency: { kind: 'daily' },
+    });
+    const stats = computeHabitStats(habit, [], {
+      today: '2026-01-10',
+      evaluateFrom: '2026-01-01',
+    });
+    expect(stats.evaluationsByDate['2026-01-05'].state).toBe('rest');
+    expect(stats.evaluationsByDate['2026-01-05'].expected).toBe(false);
+    expect(stats.evaluationsByDate['2026-01-09'].state).toBe('rest');
+    expect(stats.evaluationsByDate['2026-01-10'].state).toBe('missed');
+  });
+
+  it('does not double-update EMA score on partial missed-slot days in times_per_week', () => {
+    // 2026-01-05 is Monday; week ends 2026-01-11 (Sunday)
+    const habit = makeHabit({
+      type: 'numeric',
+      targetValue: 10,
+      targetType: 'at_least',
+      createdAt: '2026-01-05',
+      frequency: { kind: 'times_per_week', count: 3 },
+    });
+    // Completed 2/3, plus 1 partial (5/10) on Sunday before the week ended
+    const entries: HabitEntry[] = [
+      { ...makeDone('h1', '2026-01-05'), value: 10 },
+      { ...makeDone('h1', '2026-01-07'), value: 10 },
+      {
+        id: makeEntryId('h1', '2026-01-11'),
+        habitId: 'h1',
+        date: '2026-01-11',
+        status: 'partial',
+        value: 5,
+        updatedAt: '2026-01-11T12:00:00Z',
+      },
+    ];
+    const stats = computeHabitStats(habit, entries, {
+      today: '2026-01-12',
+      weekStartsOn: 1,
+    });
+    const satScore = stats.scoreHistory.find((p) => p.date === '2026-01-10')!.score;
+    const sunScore = stats.scoreHistory.find((p) => p.date === '2026-01-11')!.score;
+    // With 0.5 partial on Sunday and satScore ~0.15, a single EMA step increases score toward 0.5;
+    // a double update would overshoot it.
+    const m = Math.pow(0.5, 1 / (13 * Math.sqrt(3 / 7)));
+    const expectedSingleStep = satScore * m + 0.5 * (1 - m);
+    expect(sunScore).toBeCloseTo(expectedSingleStep, 6);
+  });
+
+  it('handles dynamic interval habits (every 2 days) and skips cleanly', () => {
+    const habit = makeHabit({
+      createdAt: '2026-01-01',
+      frequency: { kind: 'interval', everyDays: 2 },
+    });
+    const entries: HabitEntry[] = [
+      makeDone('h1', '2026-01-01'),
+      // 2026-01-02 is rest
+      {
+        id: makeEntryId('h1', '2026-01-03'),
+        habitId: 'h1',
+        date: '2026-01-03',
+        status: 'skipped',
+        updatedAt: '2026-01-03T12:00:00Z',
+      },
+      // 2026-01-04 is rest after skip
+      makeDone('h1', '2026-01-05'),
+    ];
+    const stats = computeHabitStats(habit, entries, { today: '2026-01-06' });
+    expect(stats.evaluationsByDate['2026-01-02'].state).toBe('rest');
+    expect(stats.evaluationsByDate['2026-01-03'].state).toBe('skipped');
+    expect(stats.evaluationsByDate['2026-01-04'].state).toBe('rest');
+    expect(stats.evaluationsByDate['2026-01-06'].state).toBe('rest');
+    expect(stats.currentStreak).toBe(2);
+  });
+});
+

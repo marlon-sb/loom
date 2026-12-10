@@ -62,6 +62,7 @@ export interface AppSettings {
   todayOnRight: boolean;
   weekStartsOn: 0 | 1;
   requireLongPressForBoolean: boolean;
+  demoMode: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -70,6 +71,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   todayOnRight: true,
   weekStartsOn: 1,
   requireLongPressForBoolean: false,
+  demoMode: false,
 };
 
 export type CellVisualState =

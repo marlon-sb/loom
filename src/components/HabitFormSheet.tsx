@@ -85,16 +85,22 @@ export function HabitFormSheet({
       ? initialHabit.frequency.days
       : [1, 3, 5],
   );
-  const [timesPerWeek, setTimesPerWeek] = useState<number>(
-    initialHabit?.frequency.kind === 'times_per_week' ? initialHabit.frequency.count : 3,
+  const [timesPerWeek, setTimesPerWeek] = useState<string>(
+    String(
+      initialHabit?.frequency.kind === 'times_per_week' ? initialHabit.frequency.count : 3,
+    ),
   );
-  const [everyDays, setEveryDays] = useState<number>(
-    initialHabit?.frequency.kind === 'interval' ? initialHabit.frequency.everyDays : 2,
+  const [everyDays, setEveryDays] = useState<string>(
+    String(
+      initialHabit?.frequency.kind === 'interval' ? initialHabit.frequency.everyDays : 2,
+    ),
   );
-  const [timesPerMonth, setTimesPerMonth] = useState<number>(
-    initialHabit?.frequency.kind === 'times_per_month'
-      ? initialHabit.frequency.count
-      : 12,
+  const [timesPerMonth, setTimesPerMonth] = useState<string>(
+    String(
+      initialHabit?.frequency.kind === 'times_per_month'
+        ? initialHabit.frequency.count
+        : 12,
+    ),
   );
 
   // Numeric fields
@@ -135,24 +141,35 @@ export function HabitFormSheet({
     });
   };
 
-  const buildFrequency = (): HabitFrequency => {
+  const buildFrequency = (): { freq?: HabitFrequency; error?: string } => {
     switch (freqKind) {
       case 'daily':
-        return { kind: 'daily' };
+        return { freq: { kind: 'daily' } };
       case 'weekdays':
-        return { kind: 'weekdays', days: weekdays.length > 0 ? weekdays : [1, 3, 5] };
-      case 'times_per_week':
         return {
-          kind: 'times_per_week',
-          count: Math.max(1, Math.min(7, timesPerWeek)),
+          freq: { kind: 'weekdays', days: weekdays.length > 0 ? weekdays : [1, 3, 5] },
         };
-      case 'interval':
-        return { kind: 'interval', everyDays: Math.max(2, Math.min(60, everyDays)) };
-      case 'times_per_month':
-        return {
-          kind: 'times_per_month',
-          count: Math.max(1, Math.min(31, timesPerMonth)),
-        };
+      case 'times_per_week': {
+        const count = Number.parseInt(timesPerWeek.trim(), 10);
+        if (!Number.isFinite(count) || count < 1 || count > 7) {
+          return { error: 'Informe entre 1 e 7 vezes por semana.' };
+        }
+        return { freq: { kind: 'times_per_week', count } };
+      }
+      case 'interval': {
+        const days = Number.parseInt(everyDays.trim(), 10);
+        if (!Number.isFinite(days) || days < 2 || days > 60) {
+          return { error: 'Informe um intervalo entre 2 e 60 dias.' };
+        }
+        return { freq: { kind: 'interval', everyDays: days } };
+      }
+      case 'times_per_month': {
+        const count = Number.parseInt(timesPerMonth.trim(), 10);
+        if (!Number.isFinite(count) || count < 1 || count > 31) {
+          return { error: 'Informe entre 1 e 31 vezes por mês.' };
+        }
+        return { freq: { kind: 'times_per_month', count } };
+      }
     }
   };
 
@@ -161,6 +178,12 @@ export function HabitFormSheet({
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError('Dê um nome ao hábito.');
+      return;
+    }
+
+    const freqResult = buildFrequency();
+    if (freqResult.error || !freqResult.freq) {
+      setError(freqResult.error ?? 'Frequência inválida.');
       return;
     }
 
@@ -175,7 +198,11 @@ export function HabitFormSheet({
       parsedTarget = n;
       if (quickStep.trim()) {
         const s = Number(quickStep.trim().replace(',', '.'));
-        if (Number.isFinite(s) && s > 0) parsedStep = s;
+        if (!Number.isFinite(s) || s <= 0) {
+          setError('O passo (+/-) precisa ser maior que zero.');
+          return;
+        }
+        parsedStep = s;
       }
     }
 
@@ -188,7 +215,7 @@ export function HabitFormSheet({
         type,
         color,
         timeOfDay,
-        frequency: buildFrequency(),
+        frequency: freqResult.freq,
         targetValue: parsedTarget,
         targetType: type === 'numeric' ? targetType : undefined,
         unit: type === 'numeric' ? unit.trim() || undefined : undefined,
@@ -393,13 +420,12 @@ export function HabitFormSheet({
                 <span className="setting-row-title">Quantas vezes por semana?</span>
                 <input
                   id="habit-times-per-week"
-                  type="number"
-                  min={1}
-                  max={7}
+                  type="text"
+                  inputMode="numeric"
                   className="text-input tabular"
                   style={{ width: 78, textAlign: 'center' }}
                   value={timesPerWeek}
-                  onChange={(e) => setTimesPerWeek(Number(e.target.value) || 1)}
+                  onChange={(e) => setTimesPerWeek(e.target.value.replace(/\D/g, '').slice(0, 2))}
                 />
               </div>
             ) : null}
@@ -409,13 +435,12 @@ export function HabitFormSheet({
                 <span className="setting-row-title">Repetir a cada quantos dias?</span>
                 <input
                   id="habit-every-days"
-                  type="number"
-                  min={2}
-                  max={60}
+                  type="text"
+                  inputMode="numeric"
                   className="text-input tabular"
                   style={{ width: 78, textAlign: 'center' }}
                   value={everyDays}
-                  onChange={(e) => setEveryDays(Number(e.target.value) || 2)}
+                  onChange={(e) => setEveryDays(e.target.value.replace(/\D/g, '').slice(0, 2))}
                 />
               </div>
             ) : null}
@@ -425,13 +450,12 @@ export function HabitFormSheet({
                 <span className="setting-row-title">Quantas vezes por mês?</span>
                 <input
                   id="habit-times-per-month"
-                  type="number"
-                  min={1}
-                  max={31}
+                  type="text"
+                  inputMode="numeric"
                   className="text-input tabular"
                   style={{ width: 78, textAlign: 'center' }}
                   value={timesPerMonth}
-                  onChange={(e) => setTimesPerMonth(Number(e.target.value) || 1)}
+                  onChange={(e) => setTimesPerMonth(e.target.value.replace(/\D/g, '').slice(0, 2))}
                 />
               </div>
             ) : null}
@@ -486,7 +510,7 @@ export function HabitFormSheet({
           </div>
 
           {error ? (
-            <p style={{ color: 'var(--danger)', fontSize: '0.84rem', fontWeight: 500 }}>
+            <p role="alert" style={{ color: 'var(--danger)', fontSize: '0.84rem', fontWeight: 500 }}>
               {error}
             </p>
           ) : null}
@@ -531,18 +555,27 @@ export function HabitFormSheet({
                       <span>Excluir</span>
                     </button>
                   ) : (
-                    <button
-                      id="btn-delete-habit-confirm"
-                      type="button"
-                      className="danger-btn"
-                      onClick={async () => {
-                        await onDelete(initialHabit);
-                        onClose();
-                      }}
-                    >
-                      <Trash2 size={15} />
-                      <span>Confirmar exclusão permanente</span>
-                    </button>
+                    <>
+                      <button
+                        id="btn-delete-habit-confirm"
+                        type="button"
+                        className="danger-btn"
+                        onClick={async () => {
+                          await onDelete(initialHabit);
+                          onClose();
+                        }}
+                      >
+                        <Trash2 size={15} />
+                        <span>Confirmar exclusão</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => setConfirmDelete(false)}
+                      >
+                        Manter
+                      </button>
+                    </>
                   )
                 ) : null}
               </div>
