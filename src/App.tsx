@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Moon, Plus, Settings, Sun } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HabitFormSheet } from './components/HabitFormSheet';
 import { LoomMark } from './components/LoomMark';
 import { QuickActionPopover } from './components/QuickActionPopover';
@@ -27,6 +27,12 @@ import {
   makeEntryId,
   todayKey,
 } from './domain/dates';
+import { showLocalNotification, syncPushSchedule } from './domain/pushClient';
+import {
+  buildCheckinUrl,
+  evaluateDueReminders,
+  type DueReminderItem,
+} from './domain/reminders';
 import { computeHabitStats } from './domain/scoring';
 import {
   DEFAULT_SETTINGS,
@@ -37,6 +43,30 @@ import {
 } from './domain/types';
 import { HabitDetailView } from './views/HabitDetailView';
 import { HomeView } from './views/HomeView';
+
+const FIRED_STORAGE_KEY = 'loom_fired_reminders_v1';
+
+function readFiredKeysForToday(today: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(FIRED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw) as unknown;
+    if (!Array.isArray(arr)) return new Set();
+    return new Set(
+      arr.filter((k): k is string => typeof k === 'string' && k.startsWith(`${today}::`)),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeFiredKeys(keys: Set<string>): void {
+  try {
+    window.localStorage.setItem(FIRED_STORAGE_KEY, JSON.stringify([...keys]));
+  } catch {
+    // Ignore storage quota / private mode issues
+  }
+}
 
 function resolveEffectiveTheme(theme: AppSettings['theme']): 'light' | 'dark' {
   if (theme === 'light' || theme === 'dark') return theme;
@@ -62,10 +92,13 @@ export function App() {
   const [popoverTarget, setPopoverTarget] = useState<{
     habit: Habit;
     date: string;
+    prompt?: string;
   } | null>(null);
+  const [activeReminders, setActiveReminders] = useState<DueReminderItem[]>([]);
   const [demoDismissedSession, setDemoDismissedSession] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const deepLinkHandledRef = useRef(false);
 
   const habits = useLiveQuery(() => db.habits.orderBy('sortOrder').toArray(), []);
   const entries = useLiveQuery(() => db.entries.toArray(), []);
@@ -154,11 +187,11 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [anyModalOpen, selectedHabitId]);
 
-  const notify = (message: string) => {
+  const notify = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
-  };
+  }, []);
 
   // Detect demo mode (both explicit flag and existing demo-only datasets from earlier sessions)
   const demoInfo = useMemo(() => {
@@ -196,6 +229,121 @@ export function App() {
     }
     return result;
   }, [habits, entries, today, settings.weekStartsOn]);
+
+  // Open habit check-in from URL deep-link (?checkin=<habitId>&prompt=...) or notification click
+  const openCheckinByHabitId = useCallback(
+    (habitId: string, prompt?: string) => {
+      if (!habits) return;
+      const found = habits.find((h) => h.id === habitId);
+      if (!found) return;
+      setSelectedHabitId(null);
+      setSettingsOpen(false);
+      setFormState({ open: false });
+      setPopoverTarget({ habit: found, date: todayKey(), prompt });
+    },
+    [habits],
+  );
+
+  useEffect(() => {
+    if (!habits || !entries || deepLinkHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const checkinId = params.get('checkin');
+    const promptParam = params.get('prompt') || undefined;
+    if (!checkinId) {
+      deepLinkHandledRef.current = true;
+      return;
+    }
+    const found = habits.find((h) => h.id === checkinId);
+    deepLinkHandledRef.current = true;
+    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    if (found) {
+      window.requestAnimationFrame(() => {
+        setPopoverTarget({ habit: found, date: todayKey(), prompt: promptParam });
+      });
+    }
+  }, [habits, entries]);
+
+  useEffect(() => {
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string; habitId?: string; prompt?: string } | null;
+      if (msg?.type === 'OPEN_CHECKIN' && msg.habitId) {
+        openCheckinByHabitId(msg.habitId, msg.prompt);
+      }
+    };
+    const onCustomCheckin = (event: Event) => {
+      const detail = (event as CustomEvent<{ habitId?: string; prompt?: string }>).detail;
+      if (detail?.habitId) {
+        openCheckinByHabitId(detail.habitId, detail.prompt);
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    window.addEventListener('loom:open-checkin', onCustomCheckin);
+    return () => {
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+      window.removeEventListener('loom:open-checkin', onCustomCheckin);
+    };
+  }, [openCheckinByHabitId]);
+
+  // Local smart reminder scheduler (while app is open/resumed)
+  useEffect(() => {
+    if (!habits || habits.length === 0) return;
+
+    const checkDue = () => {
+      const now = new Date();
+      const currentDateKey = todayKey(now);
+      const fired = readFiredKeysForToday(currentDateKey);
+      const due = evaluateDueReminders(habits, statsByHabitId, settings, now, fired);
+      if (due.length === 0) return;
+
+      const appBaseUrl = `${window.location.origin}${window.location.pathname}`;
+      for (const item of due) {
+        fired.add(item.fireKey);
+        const body = item.progressNote
+          ? `${item.prompt} (${item.progressNote})`
+          : item.prompt;
+        const targetUrl = item.habit
+          ? buildCheckinUrl(appBaseUrl, item.habit.id, item.prompt)
+          : appBaseUrl;
+        void showLocalNotification({
+          title: `Loom · ${item.title}`,
+          body,
+          tag: item.fireKey,
+          habitId: item.habit?.id,
+          prompt: item.prompt,
+          url: targetUrl,
+        });
+      }
+      writeFiredKeys(fired);
+      setActiveReminders((prev) => {
+        const existingKeys = new Set(prev.map((r) => r.fireKey));
+        const fresh = due.filter((d) => !existingKeys.has(d.fireKey));
+        return fresh.length > 0 ? [...fresh, ...prev].slice(0, 4) : prev;
+      });
+    };
+
+    checkDue();
+    const id = window.setInterval(checkDue, 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkDue();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', checkDue);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', checkDue);
+    };
+  }, [habits, statsByHabitId, settings]);
+
+  // Automatically sync reminder schedule & today's completion state to optional Push Worker
+  useEffect(() => {
+    if (!habits || !settings.pushEnabled || !settings.pushServerUrl.trim()) return;
+    const timer = window.setTimeout(() => {
+      void syncPushSchedule(settings.pushServerUrl, habits, statsByHabitId, settings);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [habits, statsByHabitId, settings]);
 
   const selectedHabit = useMemo(
     () => (selectedHabitId && habits ? habits.find((h) => h.id === selectedHabitId) : undefined),
@@ -261,8 +409,8 @@ export function App() {
               type="button"
               className="icon-btn"
               onClick={() => setSettingsOpen(true)}
-              title="Preferências e backup"
-              aria-label="Preferências e backup"
+              title="Preferências, lembretes e backup"
+              aria-label="Preferências, lembretes e backup"
             >
               <Settings size={18} />
             </button>
@@ -302,11 +450,14 @@ export function App() {
             shortcutsDisabled={anyModalOpen}
             showDemoBanner={demoInfo.showBanner}
             hasPersonalHabits={demoInfo.hasPersonalHabits}
+            activeReminders={activeReminders}
             onChangeViewMode={(mode) => void updateAppSettings({ viewMode: mode })}
             onQuickToggle={(habit, date) => {
               void toggleBooleanEntry(habit, date);
             }}
-            onOpenPopover={(habit, date) => setPopoverTarget({ habit, date })}
+            onOpenPopover={(habit, date, prompt) =>
+              setPopoverTarget({ habit, date, prompt })
+            }
             onOpenDetail={(habitId) => setSelectedHabitId(habitId)}
             onMoveHabit={(habitId, dir, scopedIds) => {
               void moveHabitOrder(habitId, dir, scopedIds);
@@ -318,6 +469,7 @@ export function App() {
             }}
             onClearAllDemo={() => {
               setDemoDismissedSession(false);
+              setActiveReminders([]);
               void clearAllData().then(() => {
                 setSelectedHabitId(null);
                 notify('Tudo zerado — pronto para seus hábitos.');
@@ -325,6 +477,9 @@ export function App() {
             }}
             onRemoveDemoOnly={() => {
               setDemoDismissedSession(false);
+              setActiveReminders((prev) =>
+                prev.filter((r) => !r.habit?.id.startsWith('demo-')),
+              );
               void clearDemoHabitsOnly().then(() => {
                 notify('Hábitos de exemplo removidos. Seus hábitos foram mantidos.');
               });
@@ -333,18 +488,37 @@ export function App() {
               setDemoDismissedSession(true);
               void updateAppSettings({ demoMode: false });
             }}
+            onAnswerReminder={(item) => {
+              setActiveReminders((prev) =>
+                prev.filter((r) => r.fireKey !== item.fireKey),
+              );
+              if (item.habit) {
+                setPopoverTarget({
+                  habit: item.habit,
+                  date: today,
+                  prompt: item.prompt,
+                });
+              }
+            }}
+            onDismissReminder={(fireKey) => {
+              setActiveReminders((prev) => prev.filter((r) => r.fireKey !== fireKey));
+            }}
           />
         )}
       </main>
 
       {popoverTarget ? (
         <QuickActionPopover
-          key={`${popoverTarget.habit.id}::${popoverTarget.date}`}
+          key={`${popoverTarget.habit.id}::${popoverTarget.date}::${popoverTarget.prompt ?? ''}`}
           habit={popoverTarget.habit}
           date={popoverTarget.date}
           entry={popoverEntry}
+          prompt={popoverTarget.prompt}
           onSave={async (payload) => {
             await saveHabitEntry(popoverTarget.habit, popoverTarget.date, payload);
+            setActiveReminders((prev) =>
+              prev.filter((r) => r.habit?.id !== popoverTarget.habit.id),
+            );
             if (payload.status === 'skipped') {
               notify('Dia marcado como descanso.');
             }
@@ -382,6 +556,7 @@ export function App() {
           settings={settings}
           habits={habits}
           entries={entries}
+          statsByHabitId={statsByHabitId}
           onUpdateSettings={updateAppSettings}
           onImportBackup={importBackupData}
           onUnarchiveHabit={(habit) => setHabitArchived(habit.id, false)}
@@ -392,6 +567,7 @@ export function App() {
           }}
           onClearAll={async () => {
             setDemoDismissedSession(false);
+            setActiveReminders([]);
             await clearAllData();
             setSelectedHabitId(null);
           }}

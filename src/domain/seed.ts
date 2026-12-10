@@ -24,6 +24,14 @@ export function createDemoDataset(referenceToday: string = todayKey()): {
       color: 'sage',
       timeOfDay: 'morning',
       frequency: { kind: 'daily' },
+      reminders: [
+        {
+          id: 'rem-demo-med-1',
+          time: '08:00',
+          message: 'Já separou 10 minutos de silêncio nesta manhã?',
+          enabled: true,
+        },
+      ],
       sortOrder: 0,
       archived: false,
       createdAt,
@@ -40,6 +48,26 @@ export function createDemoDataset(referenceToday: string = todayKey()): {
       targetType: 'at_least',
       unit: 'L',
       quickStep: 0.5,
+      reminders: [
+        {
+          id: 'rem-demo-agua-1',
+          time: '09:30',
+          message: 'Quanto de água você bebeu pela manhã até agora?',
+          enabled: true,
+        },
+        {
+          id: 'rem-demo-agua-2',
+          time: '15:00',
+          message: 'E à tarde, quanto de água já foi hoje?',
+          enabled: true,
+        },
+        {
+          id: 'rem-demo-agua-3',
+          time: '20:30',
+          message: 'Fechamento da noite: quantos litros de água no total?',
+          enabled: true,
+        },
+      ],
       sortOrder: 1,
       archived: false,
       createdAt,

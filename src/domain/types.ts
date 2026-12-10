@@ -23,6 +23,13 @@ export type HabitFrequency =
   | { kind: 'interval'; everyDays: number }
   | { kind: 'times_per_month'; count: number };
 
+export interface HabitReminder {
+  id: string;
+  time: string; // "HH:MM" 24h local time
+  message?: string; // Pergunta personalizada para este horário
+  enabled: boolean;
+}
+
 export interface Habit {
   id: string;
   name: string;
@@ -35,6 +42,7 @@ export interface Habit {
   targetType?: TargetType;
   unit?: string;
   quickStep?: number;
+  reminders?: HabitReminder[];
   sortOrder: number;
   archived: boolean;
   createdAt: string; // YYYY-MM-DD
@@ -63,6 +71,12 @@ export interface AppSettings {
   weekStartsOn: 0 | 1;
   requireLongPressForBoolean: boolean;
   demoMode: boolean;
+  dailyReminderEnabled: boolean;
+  dailyReminderTime: string; // "HH:MM"
+  dailyReminderMessage: string;
+  smartSilenceCompleted: boolean;
+  pushEnabled: boolean;
+  pushServerUrl: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -72,6 +86,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   weekStartsOn: 1,
   requireLongPressForBoolean: false,
   demoMode: false,
+  dailyReminderEnabled: false,
+  dailyReminderTime: '20:30',
+  dailyReminderMessage: 'Hora de revisar seus hábitos de hoje.',
+  smartSilenceCompleted: true,
+  pushEnabled: false,
+  pushServerUrl: '',
 };
 
 export type CellVisualState =

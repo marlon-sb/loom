@@ -5,6 +5,7 @@ Um rastreador de hábitos pessoal, minimalista, tátil e **100% offline (PWA)** 
 - **Períodos do dia:** organize sua rotina em *Manhã*, *Tarde*, *Noite* e *Qualquer hora* (ou alterne para lista única em 1 toque).
 - **Estado `Pulado / Descanso`:** registre dias de descanso consciente sem quebrar sua sequência nem penalizar a força do hábito.
 - **Notas rápidas no check-in:** adicione contexto curto em qualquer dia (toque longo no celular ou clique direito no PC) e acompanhe tudo no **Diário de notas** de cada hábito.
+- **Lembretes em múltiplos horários:** configure 1 ou vários horários no mesmo dia com perguntas personalizadas por horário (ex.: água de manhã, à tarde e à noite), silenciamento inteligente ao bater a meta, lembrete diário geral, exportação `.ics` para Google Agenda/Calendário e suporte pronto para **Web Push em segundo plano** via Cloudflare Worker gratuito (veja [`worker/README.md`](./worker/README.md)).
 - **Privacidade total:** todos os dados ficam no dispositivo (IndexedDB), com exportação/importação em **JSON** e exportação **CSV**.
 
 ## Instalar no celular (PWA)

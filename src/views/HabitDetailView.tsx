@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bell,
   Calendar,
   Clock,
   MessageSquarePlus,
@@ -21,6 +22,7 @@ import {
   formatNumericGoal,
   formatStreakDays,
 } from '../domain/format';
+import { formatReminderSummary } from '../domain/reminders';
 import { evaluateEntryValue } from '../domain/scoring';
 import type { Habit, HabitEntry, HabitStats } from '../domain/types';
 
@@ -103,6 +105,12 @@ export function HabitDetailView({
                 <span className="detail-tag tabular">
                   <Target size={13} />
                   <span>Meta: {formatNumericGoal(habit)}</span>
+                </span>
+              ) : null}
+              {formatReminderSummary(habit.reminders) ? (
+                <span className="detail-tag tabular">
+                  <Bell size={13} />
+                  <span>{formatReminderSummary(habit.reminders)}</span>
                 </span>
               ) : null}
               {habit.archived ? <span className="detail-tag">Arquivado</span> : null}

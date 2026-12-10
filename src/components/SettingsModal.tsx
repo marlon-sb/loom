@@ -1,16 +1,21 @@
 import {
   ArchiveRestore,
+  Bell,
+  BellRing,
+  CalendarPlus,
+  Cloud,
   Download,
   FileSpreadsheet,
   Monitor,
   Moon,
+  Send,
   Sparkles,
   Sun,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import {
   exportHistoryCsv,
@@ -21,12 +26,33 @@ import {
 } from '../domain/backup';
 import { habitColorVar } from '../domain/colors';
 import { todayKey } from '../domain/dates';
-import type { AppSettings, Habit, HabitEntry, ThemeMode } from '../domain/types';
+import { exportRemindersIcs } from '../domain/ics';
+import {
+  getNotificationPermission,
+  isPushSupported,
+  normalizeWorkerUrl,
+  requestNotificationPermission,
+  sendTestPushWorker,
+  showLocalNotification,
+  subscribePushWorker,
+  syncPushSchedule,
+  unsubscribePushWorker,
+  type BrowserNotificationPermission,
+} from '../domain/pushClient';
+import { isValidTimeHHMM } from '../domain/reminders';
+import type {
+  AppSettings,
+  Habit,
+  HabitEntry,
+  HabitStats,
+  ThemeMode,
+} from '../domain/types';
 
 interface SettingsModalProps {
   settings: AppSettings;
   habits: Habit[];
   entries: HabitEntry[];
+  statsByHabitId: Record<string, HabitStats>;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onImportBackup: (parsed: ParsedBackupResult, mode: 'merge' | 'replace') => Promise<void>;
   onUnarchiveHabit: (habit: Habit) => Promise<void>;
@@ -41,6 +67,7 @@ export function SettingsModal({
   settings,
   habits,
   entries,
+  statsByHabitId,
   onUpdateSettings,
   onImportBackup,
   onUnarchiveHabit,
@@ -55,7 +82,33 @@ export function SettingsModal({
   const [importError, setImportError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  // Reminder / Push state
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(
+    () => getNotificationPermission(),
+  );
+  const [dailyMessageDraft, setDailyMessageDraft] = useState(
+    settings.dailyReminderMessage,
+  );
+  const [workerUrlDraft, setWorkerUrlDraft] = useState(settings.pushServerUrl);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [showPushSetup, setShowPushSetup] = useState(
+    Boolean(settings.pushEnabled || settings.pushServerUrl),
+  );
+
   const archivedHabits = habits.filter((h) => h.archived);
+
+  const totalConfiguredReminders = useMemo(() => {
+    let count = 0;
+    for (const h of habits) {
+      if (h.archived || !h.reminders) continue;
+      count += h.reminders.filter((r) => r.enabled && isValidTimeHHMM(r.time)).length;
+    }
+    if (settings.dailyReminderEnabled && isValidTimeHHMM(settings.dailyReminderTime)) {
+      count += 1;
+    }
+    return count;
+  }, [habits, settings.dailyReminderEnabled, settings.dailyReminderTime]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -64,6 +117,114 @@ export function SettingsModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  const handleRequestNotifications = async () => {
+    const result = await requestNotificationPermission();
+    setNotifPermission(result);
+    if (result === 'granted') {
+      onNotify('Notificações ativadas neste dispositivo.');
+    } else if (result === 'denied') {
+      onNotify('Notificações bloqueadas nas permissões do navegador.');
+    }
+  };
+
+  const handleTestLocalNotification = async () => {
+    let perm = notifPermission;
+    if (perm === 'default') {
+      perm = await requestNotificationPermission();
+      setNotifPermission(perm);
+    }
+    if (perm !== 'granted') {
+      onNotify('Conceda permissão de notificação no navegador para testar.');
+      return;
+    }
+    const appUrl = `${window.location.origin}${window.location.pathname}`;
+    const ok = await showLocalNotification({
+      title: 'Loom · Teste de lembrete',
+      body: 'É assim que seus lembretes de hábitos aparecerão no dispositivo.',
+      tag: 'loom-local-test',
+      url: appUrl,
+    });
+    onNotify(
+      ok
+        ? 'Notificação de teste enviada.'
+        : 'Não foi possível exibir a notificação neste ambiente.',
+    );
+  };
+
+  const handleExportIcs = () => {
+    const appUrl = `${window.location.origin}${window.location.pathname}`;
+    const { content, eventCount } = exportRemindersIcs(habits, settings, appUrl);
+    if (eventCount === 0) {
+      onNotify(
+        'Nenhum lembrete ativo ainda. Adicione horários em um hábito ou ative o lembrete diário.',
+      );
+      return;
+    }
+    triggerFileDownload(
+      content,
+      `loom-lembretes-${todayKey()}.ics`,
+      'text/calendar;charset=utf-8',
+    );
+    onNotify(
+      `${eventCount} lembrete(s) exportado(s) (.ics) — importe no Google Agenda ou Calendário.`,
+    );
+  };
+
+  const handleEnablePush = async () => {
+    setPushError(null);
+    setPushBusy(true);
+    try {
+      const cleanUrl = normalizeWorkerUrl(workerUrlDraft);
+      await subscribePushWorker(cleanUrl);
+      const nextSettings: AppSettings = {
+        ...settings,
+        pushEnabled: true,
+        pushServerUrl: cleanUrl,
+      };
+      await onUpdateSettings({ pushEnabled: true, pushServerUrl: cleanUrl });
+      const synced = await syncPushSchedule(cleanUrl, habits, statsByHabitId, nextSettings);
+      setNotifPermission(getNotificationPermission());
+      onNotify(
+        synced
+          ? 'Web Push ativado e horários sincronizados.'
+          : 'Web Push inscrito, mas a sincronização inicial falhou.',
+      );
+    } catch (err) {
+      setPushError(
+        err instanceof Error ? err.message : 'Não foi possível ativar o Web Push.',
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushBusy(true);
+    setPushError(null);
+    try {
+      await unsubscribePushWorker(settings.pushServerUrl);
+      await onUpdateSettings({ pushEnabled: false });
+      onNotify('Web Push em segundo plano desativado.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushBusy(true);
+    setPushError(null);
+    try {
+      await sendTestPushWorker(settings.pushServerUrl || workerUrlDraft);
+      onNotify('Push de teste disparado pelo Worker.');
+    } catch (err) {
+      setPushError(
+        err instanceof Error ? err.message : 'Falha ao enviar push de teste.',
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const handleExportJson = () => {
     const content = serializeBackupJson(habits, entries, settings);
@@ -171,6 +332,229 @@ export function SettingsModal({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Lembretes e Notificações */}
+          <div className="settings-section">
+            <span className="settings-section-title">Lembretes e Notificações</span>
+
+            <div className="setting-row">
+              <div className="setting-row-copy">
+                <span className="setting-row-title">Silenciamento inteligente</span>
+                <span className="setting-row-desc">
+                  Pula próximos lembretes do dia ao concluir a meta (água parcial continua
+                  lembrando até atingir a meta)
+                </span>
+              </div>
+              <button
+                id="toggle-smart-silence"
+                type="button"
+                role="switch"
+                aria-checked={settings.smartSilenceCompleted}
+                className={`toggle-switch${settings.smartSilenceCompleted ? ' is-on' : ''}`}
+                onClick={() =>
+                  onUpdateSettings({
+                    smartSilenceCompleted: !settings.smartSilenceCompleted,
+                  })
+                }
+              >
+                <span className="toggle-switch-knob" />
+              </button>
+            </div>
+
+            <div className="setting-row-stacked">
+              <div className="setting-row-inline">
+                <div className="setting-row-copy">
+                  <span className="setting-row-title">Lembrete diário (revisão geral)</span>
+                  <span className="setting-row-desc">
+                    Pergunta no fim do dia pelos hábitos que ainda faltam
+                  </span>
+                </div>
+                <button
+                  id="toggle-daily-reminder"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.dailyReminderEnabled}
+                  className={`toggle-switch${settings.dailyReminderEnabled ? ' is-on' : ''}`}
+                  onClick={() =>
+                    onUpdateSettings({
+                      dailyReminderEnabled: !settings.dailyReminderEnabled,
+                    })
+                  }
+                >
+                  <span className="toggle-switch-knob" />
+                </button>
+              </div>
+
+              {settings.dailyReminderEnabled ? (
+                <div className="daily-reminder-fields">
+                  <input
+                    id="input-daily-reminder-time"
+                    type="time"
+                    className="time-input tabular"
+                    aria-label="Horário do lembrete diário"
+                    value={settings.dailyReminderTime}
+                    onChange={(e) => {
+                      if (isValidTimeHHMM(e.target.value)) {
+                        void onUpdateSettings({ dailyReminderTime: e.target.value });
+                      }
+                    }}
+                  />
+                  <input
+                    id="input-daily-reminder-msg"
+                    type="text"
+                    className="text-input"
+                    style={{ flex: 1, fontSize: '0.84rem', padding: '7px 10px' }}
+                    value={dailyMessageDraft}
+                    onChange={(e) => setDailyMessageDraft(e.target.value)}
+                    onBlur={() =>
+                      void onUpdateSettings({
+                        dailyReminderMessage:
+                          dailyMessageDraft.trim() || 'Hora de revisar seus hábitos de hoje.',
+                      })
+                    }
+                    placeholder="Mensagem do lembrete diário"
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            <div className="backup-actions-grid">
+              {notifPermission !== 'granted' ? (
+                <button
+                  id="btn-enable-notifications"
+                  type="button"
+                  className="secondary-btn"
+                  disabled={notifPermission === 'unsupported'}
+                  onClick={handleRequestNotifications}
+                >
+                  <Bell size={15} />
+                  <span>
+                    {notifPermission === 'denied'
+                      ? 'Bloqueadas no navegador'
+                      : notifPermission === 'unsupported'
+                        ? 'Sem suporte'
+                        : 'Ativar notificações'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  id="btn-test-local-notif"
+                  type="button"
+                  className="secondary-btn"
+                  onClick={handleTestLocalNotification}
+                >
+                  <BellRing size={15} />
+                  <span>Testar notificação</span>
+                </button>
+              )}
+
+              <button
+                id="btn-export-ics"
+                type="button"
+                className="secondary-btn"
+                onClick={handleExportIcs}
+              >
+                <CalendarPlus size={15} />
+                <span>
+                  Calendário .ics{totalConfiguredReminders > 0 ? ` (${totalConfiguredReminders})` : ''}
+                </span>
+              </button>
+            </div>
+
+            <p className="setting-row-desc">
+              Configure vários horários dentro de cada hábito (em <strong>Editar</strong>).
+              O arquivo <strong>.ics</strong> cria alarmes recorrentes no Google Agenda /
+              Calendário do celular com link direto para responder no Loom.
+            </p>
+
+            {/* Optional Cloudflare Worker Web Push */}
+            <div className="push-worker-box">
+              <button
+                id="btn-toggle-push-setup"
+                type="button"
+                className="push-worker-toggle"
+                onClick={() => setShowPushSetup((v) => !v)}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <Cloud size={15} />
+                  <span>
+                    Web Push em segundo plano{' '}
+                    {settings.pushEnabled ? '· Ativo' : '(Cloudflare Worker)'}
+                  </span>
+                </span>
+                <span className="field-label-hint">
+                  {showPushSetup ? 'Ocultar' : 'Configurar'}
+                </span>
+              </button>
+
+              {showPushSetup ? (
+                <div className="push-worker-body">
+                  <p className="setting-row-desc">
+                    Para receber notificações nativas mesmo com o app fechado e a tela
+                    bloqueada, publique o mini Worker gratuito da pasta <code>worker/</code>{' '}
+                    do repositório e cole a URL abaixo.
+                  </p>
+                  <input
+                    id="input-push-worker-url"
+                    type="url"
+                    className="text-input"
+                    placeholder="https://loom-push.seu-subdominio.workers.dev"
+                    value={workerUrlDraft}
+                    onChange={(e) => {
+                      setWorkerUrlDraft(e.target.value);
+                      setPushError(null);
+                    }}
+                  />
+                  {pushError ? (
+                    <p role="alert" style={{ color: 'var(--danger)', fontSize: '0.8rem' }}>
+                      {pushError}
+                    </p>
+                  ) : null}
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      id="btn-activate-web-push"
+                      type="button"
+                      className="primary-btn"
+                      style={{ height: 32, fontSize: '0.8rem' }}
+                      disabled={pushBusy || !workerUrlDraft.trim() || !isPushSupported()}
+                      onClick={handleEnablePush}
+                    >
+                      <BellRing size={14} />
+                      <span>
+                        {settings.pushEnabled ? 'Reconectar e sincronizar' : 'Ativar Web Push'}
+                      </span>
+                    </button>
+
+                    {settings.pushEnabled ? (
+                      <>
+                        <button
+                          id="btn-test-web-push"
+                          type="button"
+                          className="secondary-btn"
+                          style={{ height: 32, fontSize: '0.8rem' }}
+                          disabled={pushBusy}
+                          onClick={handleTestPush}
+                        >
+                          <Send size={13} />
+                          <span>Testar push</span>
+                        </button>
+                        <button
+                          id="btn-disable-web-push"
+                          type="button"
+                          className="danger-btn"
+                          style={{ height: 32, fontSize: '0.8rem' }}
+                          disabled={pushBusy}
+                          onClick={handleDisablePush}
+                        >
+                          <span>Desativar</span>
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
             </div>
           </div>
 

@@ -1,0 +1,14 @@
+name = "loom-push"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Execute every minute to deliver punctual multi-time reminders
+[triggers]
+crons = ["* * * * *"]
+
+# Replace the id below with the KV namespace ID created via:
+#   npx wrangler kv namespace create LOOM_PUSH_KV
+[[kv_namespaces]]
+binding = "LOOM_PUSH_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

@@ -1,10 +1,13 @@
 import {
   Archive,
   ArchiveRestore,
+  Bell,
   Check,
   Clock,
   Hash,
   Moon,
+  Plus,
+  Sparkles,
   Sun,
   Sunrise,
   Trash2,
@@ -19,10 +22,17 @@ import {
   TIME_OF_DAY_META,
   TIME_OF_DAY_ORDER,
 } from '../domain/colors';
+import {
+  createThreeSlotReminders,
+  generateReminderId,
+  isValidTimeHHMM,
+  sortRemindersByTime,
+} from '../domain/reminders';
 import type {
   Habit,
   HabitColorKey,
   HabitFrequency,
+  HabitReminder,
   HabitType,
   TargetType,
   TimeOfDay,
@@ -119,6 +129,11 @@ export function HabitFormSheet({
       : '',
   );
 
+  // Multi-time reminders
+  const [reminders, setReminders] = useState<HabitReminder[]>(() =>
+    initialHabit?.reminders ? sortRemindersByTime(initialHabit.reminders) : [],
+  );
+
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -206,6 +221,13 @@ export function HabitFormSheet({
       }
     }
 
+    for (const rem of reminders) {
+      if (!isValidTimeHHMM(rem.time)) {
+        setError('Informe horários válidos no formato HH:MM para todos os lembretes.');
+        return;
+      }
+    }
+
     setError(null);
     setSaving(true);
     try {
@@ -220,11 +242,42 @@ export function HabitFormSheet({
         targetType: type === 'numeric' ? targetType : undefined,
         unit: type === 'numeric' ? unit.trim() || undefined : undefined,
         quickStep: parsedStep,
+        reminders: reminders.length > 0 ? sortRemindersByTime(reminders) : undefined,
       });
       onClose();
     } finally {
       setSaving(false);
     }
+  };
+
+  const addReminderSlot = () => {
+    const defaultTimes =
+      timeOfDay === 'morning'
+        ? ['08:30', '13:30', '20:00']
+        : timeOfDay === 'afternoon'
+          ? ['14:00', '18:00', '21:00']
+          : timeOfDay === 'evening'
+            ? ['20:30', '21:30', '09:00']
+            : ['09:30', '15:00', '20:30'];
+    const used = new Set(reminders.map((r) => r.time));
+    const nextTime = defaultTimes.find((t) => !used.has(t)) ?? '12:00';
+    setReminders((prev) => [
+      ...prev,
+      {
+        id: generateReminderId(),
+        time: nextTime,
+        message: '',
+        enabled: true,
+      },
+    ]);
+  };
+
+  const updateReminderSlot = (id: string, patch: Partial<HabitReminder>) => {
+    setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const removeReminderSlot = (id: string) => {
+    setReminders((prev) => prev.filter((r) => r.id !== id));
   };
 
   return (
@@ -476,6 +529,101 @@ export function HabitFormSheet({
                   <span>{TIME_OF_DAY_META[period].label}</span>
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div className="form-group">
+            <div className="field-label">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Bell size={13} />
+                <span>Lembretes</span>
+              </span>
+              <span className="field-label-hint">1 ou mais horários por dia</span>
+            </div>
+
+            {reminders.length > 0 ? (
+              <div className="reminders-list">
+                {reminders.map((rem, idx) => (
+                  <div key={rem.id} className="reminder-slot-card">
+                    <div className="reminder-slot-top">
+                      <input
+                        id={`reminder-time-${idx}`}
+                        type="time"
+                        className="time-input tabular"
+                        aria-label={`Horário do lembrete ${idx + 1}`}
+                        value={rem.time}
+                        onChange={(e) =>
+                          updateReminderSlot(rem.id, { time: e.target.value })
+                        }
+                      />
+                      <div className="reminder-slot-actions">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={rem.enabled}
+                          aria-label={`Ativar lembrete ${rem.time}`}
+                          className={`toggle-switch is-sm${rem.enabled ? ' is-on' : ''}`}
+                          onClick={() =>
+                            updateReminderSlot(rem.id, { enabled: !rem.enabled })
+                          }
+                        >
+                          <span className="toggle-switch-knob" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          aria-label={`Remover lembrete ${rem.time}`}
+                          onClick={() => removeReminderSlot(rem.id)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      id={`reminder-msg-${idx}`}
+                      type="text"
+                      className="text-input reminder-msg-input"
+                      placeholder={
+                        type === 'numeric'
+                          ? 'Pergunta deste horário (ex.: Quanto bebeu pela manhã até agora?)'
+                          : 'Pergunta deste horário (opcional)'
+                      }
+                      value={rem.message ?? ''}
+                      onChange={(e) =>
+                        updateReminderSlot(rem.id, { message: e.target.value })
+                      }
+                      maxLength={140}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="reminder-add-row">
+              <button
+                id="btn-add-reminder-slot"
+                type="button"
+                className="secondary-btn"
+                style={{ height: 32, padding: '0 11px', fontSize: '0.8rem' }}
+                onClick={addReminderSlot}
+              >
+                <Plus size={14} />
+                <span>Adicionar horário</span>
+              </button>
+
+              {reminders.length === 0 ? (
+                <button
+                  id="btn-preset-three-slots"
+                  type="button"
+                  className="secondary-btn"
+                  style={{ height: 32, padding: '0 11px', fontSize: '0.8rem' }}
+                  onClick={() => setReminders(createThreeSlotReminders(type))}
+                >
+                  <Sparkles size={13} />
+                  <span>Manhã, Tarde e Noite</span>
+                </button>
+              ) : null}
             </div>
           </div>
 

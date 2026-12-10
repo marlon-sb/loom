@@ -10,6 +10,7 @@ interface QuickActionPopoverProps {
   habit: Habit;
   date: string;
   entry: HabitEntry | undefined;
+  prompt?: string;
   onSave: (payload: { status: EntryStatus; value?: number; note?: string }) => Promise<void>;
   onClose: () => void;
 }
@@ -18,6 +19,7 @@ export function QuickActionPopover({
   habit,
   date,
   entry,
+  prompt,
   onSave,
   onClose,
 }: QuickActionPopoverProps) {
@@ -143,6 +145,12 @@ export function QuickActionPopover({
             <X size={18} />
           </button>
         </div>
+
+        {prompt ? (
+          <div className="popover-prompt-callout" role="note">
+            {prompt}
+          </div>
+        ) : null}
 
         <div className="status-pills" role="group" aria-label="Status do dia">
             <button

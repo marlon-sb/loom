@@ -354,3 +354,149 @@ describe('edge-case scoring regressions', () => {
   });
 });
 
+
+import { exportRemindersIcs } from '../src/domain/ics';
+import {
+  evaluateDueReminders,
+  shouldFireHabitReminder,
+} from '../src/domain/reminders';
+
+describe('multi-time reminders, smart silence, and .ics export', () => {
+  it('keeps firing numeric at_least reminders while partial and silences once goal is met', () => {
+    const water = makeHabit({
+      id: 'water',
+      name: 'Beber água',
+      type: 'numeric',
+      targetValue: 2.5,
+      targetType: 'at_least',
+      unit: 'L',
+      createdAt: '2026-12-01',
+      reminders: [
+        { id: 'r1', time: '09:30', message: 'Quanto bebeu pela manhã?', enabled: true },
+        { id: 'r2', time: '15:00', message: 'E à tarde, quanto já foi?', enabled: true },
+        { id: 'r3', time: '20:30', message: 'Fechamento da noite?', enabled: true },
+      ],
+    });
+
+    // At 15:00 with 1.0 L logged (partial): afternoon reminder MUST still fire!
+    const partialEntry: HabitEntry = {
+      id: makeEntryId('water', '2026-12-10'),
+      habitId: 'water',
+      date: '2026-12-10',
+      status: 'partial',
+      value: 1,
+      updatedAt: '2026-12-10T09:35:00Z',
+    };
+    const partialStats = computeHabitStats(water, [partialEntry], { today: '2026-12-10' });
+    const fired = new Set<string>();
+    const dueAfternoon = evaluateDueReminders(
+      [water],
+      { water: partialStats },
+      { ...DEFAULT_SETTINGS, smartSilenceCompleted: true },
+      new Date(2026, 11, 10, 15, 2),
+      fired,
+    );
+    expect(dueAfternoon).toHaveLength(1);
+    expect(dueAfternoon[0].prompt).toBe('E à tarde, quanto já foi?');
+    expect(dueAfternoon[0].progressNote).toContain('1 L');
+
+    // Once user hits 2.5 L (done): 20:30 reminder MUST be silenced under smartSilence!
+    const doneEntry: HabitEntry = {
+      ...partialEntry,
+      status: 'done',
+      value: 2.5,
+    };
+    const doneStats = computeHabitStats(water, [doneEntry], { today: '2026-12-10' });
+    const dueEvening = evaluateDueReminders(
+      [water],
+      { water: doneStats },
+      { ...DEFAULT_SETTINGS, smartSilenceCompleted: true },
+      new Date(2026, 11, 10, 20, 32),
+      fired,
+    );
+    expect(dueEvening).toHaveLength(0);
+  });
+
+  it('silences boolean reminder when done or skipped, and ignores off-schedule rest days', () => {
+    const habit = makeHabit({
+      id: 'med',
+      name: 'Meditar',
+      frequency: { kind: 'weekdays', days: [1, 3, 5] },
+      reminders: [{ id: 'r1', time: '08:00', enabled: true }],
+    });
+    const rem = habit.reminders![0];
+
+    expect(
+      shouldFireHabitReminder(
+        habit,
+        rem,
+        { date: '2026-12-10', state: 'rest', ratio: 0, expected: false },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldFireHabitReminder(
+        habit,
+        rem,
+        { date: '2026-12-11', state: 'skipped', ratio: 0, expected: true },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldFireHabitReminder(
+        habit,
+        rem,
+        { date: '2026-12-11', state: 'done', ratio: 1, expected: true },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldFireHabitReminder(
+        habit,
+        rem,
+        { date: '2026-12-11', state: 'done', ratio: 1, expected: true },
+        false,
+      ),
+    ).toBe(true);
+  });
+
+  it('exports valid RFC 5545 .ics calendar alarms with custom prompts and check-in deep links', () => {
+    const demo = createDemoDataset('2026-12-10');
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      dailyReminderEnabled: true,
+      dailyReminderTime: '21:00',
+    };
+    const { content, eventCount } = exportRemindersIcs(
+      demo.habits,
+      settings,
+      'https://marlon-sb.github.io/loom/',
+      '2026-12-10',
+      new Date('2026-12-10T12:00:00Z'),
+    );
+    // 1 meditation + 3 water + 1 daily summary = 5 events
+    expect(eventCount).toBe(5);
+    expect(content).toContain('BEGIN:VCALENDAR');
+    expect(content).toContain('BEGIN:VALARM');
+    expect(content).toContain('Quanto de água você bebeu pela manhã até agora?');
+    expect(content).toContain('https://marlon-sb.github.io/loom/?checkin=demo-agua');
+    expect(content).toContain('Loom · Revisão diária de hábitos');
+  });
+
+  it('round-trips habit reminders and daily reminder settings cleanly through JSON backup', () => {
+    const demo = createDemoDataset('2026-12-10');
+    const customSettings = {
+      ...DEFAULT_SETTINGS,
+      dailyReminderEnabled: true,
+      dailyReminderTime: '21:15',
+      smartSilenceCompleted: true,
+    };
+    const json = serializeBackupJson(demo.habits, demo.entries, customSettings);
+    const parsed = parseBackupJson(json);
+    const water = parsed.habits.find((h) => h.id === 'demo-agua');
+    expect(water?.reminders).toHaveLength(3);
+    expect(water?.reminders?.[0].time).toBe('09:30');
+    expect(parsed.settings?.dailyReminderEnabled).toBe(true);
+    expect(parsed.settings?.dailyReminderTime).toBe('21:15');
+  });
+});

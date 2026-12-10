@@ -1,5 +1,6 @@
 import { HABIT_COLOR_KEYS } from './colors';
 import { isValidDateKey, makeEntryId, todayKey } from './dates';
+import { isValidTimeHHMM } from './reminders';
 import type {
   AppSettings,
   BackupPayloadV1,
@@ -8,6 +9,7 @@ import type {
   HabitColorKey,
   HabitEntry,
   HabitFrequency,
+  HabitReminder,
   TimeOfDay,
 } from './types';
 
@@ -115,6 +117,29 @@ export function parseBackupJson(rawText: string): ParsedBackupResult {
         ? h.createdAt
         : fallbackDate;
 
+    let reminders: HabitReminder[] | undefined;
+    if (Array.isArray(h.reminders)) {
+      const validReminders: HabitReminder[] = [];
+      for (let rIdx = 0; rIdx < h.reminders.length; rIdx++) {
+        const rawRem = h.reminders[rIdx] as Record<string, unknown>;
+        if (!rawRem || typeof rawRem !== 'object') continue;
+        if (typeof rawRem.time !== 'string' || !isValidTimeHHMM(rawRem.time)) continue;
+        validReminders.push({
+          id:
+            typeof rawRem.id === 'string' && rawRem.id.trim()
+              ? rawRem.id.trim()
+              : `rem_${i}_${rIdx}`,
+          time: rawRem.time.trim(),
+          message:
+            typeof rawRem.message === 'string' && rawRem.message.trim()
+              ? rawRem.message.trim()
+              : undefined,
+          enabled: rawRem.enabled !== false,
+        });
+      }
+      if (validReminders.length > 0) reminders = validReminders;
+    }
+
     const habit: Habit = {
       id: h.id,
       name: h.name.trim(),
@@ -140,6 +165,7 @@ export function parseBackupJson(rawText: string): ParsedBackupResult {
         type === 'numeric' && typeof h.quickStep === 'number' && h.quickStep > 0
           ? h.quickStep
           : undefined,
+      reminders,
       sortOrder: typeof h.sortOrder === 'number' ? h.sortOrder : i,
       archived: Boolean(h.archived),
       createdAt,
@@ -187,6 +213,21 @@ export function parseBackupJson(rawText: string): ParsedBackupResult {
     }
     if (typeof raw.requireLongPressForBoolean === 'boolean') {
       clean.requireLongPressForBoolean = raw.requireLongPressForBoolean;
+    }
+    if (typeof raw.dailyReminderEnabled === 'boolean') {
+      clean.dailyReminderEnabled = raw.dailyReminderEnabled;
+    }
+    if (typeof raw.dailyReminderTime === 'string' && isValidTimeHHMM(raw.dailyReminderTime)) {
+      clean.dailyReminderTime = raw.dailyReminderTime.trim();
+    }
+    if (typeof raw.dailyReminderMessage === 'string' && raw.dailyReminderMessage.trim()) {
+      clean.dailyReminderMessage = raw.dailyReminderMessage.trim();
+    }
+    if (typeof raw.smartSilenceCompleted === 'boolean') {
+      clean.smartSilenceCompleted = raw.smartSilenceCompleted;
+    }
+    if (typeof raw.pushServerUrl === 'string' && raw.pushServerUrl.trim()) {
+      clean.pushServerUrl = raw.pushServerUrl.trim();
     }
     if (Object.keys(clean).length > 0) {
       sanitizedSettings = clean;

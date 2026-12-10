@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Bell,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -20,7 +21,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { DayCell } from '../components/DayCell';
 import { LoomMark } from '../components/LoomMark';
 import { ScoreRing } from '../components/ScoreRing';
-import { TIME_OF_DAY_META, TIME_OF_DAY_ORDER } from '../domain/colors';
+import { habitColorVar, TIME_OF_DAY_META, TIME_OF_DAY_ORDER } from '../domain/colors';
 import {
   addDays,
   formatDayNumber,
@@ -30,6 +31,7 @@ import {
   formatWeekdayShort,
 } from '../domain/dates';
 import { formatNumericGoal } from '../domain/format';
+import { formatReminderSummary, type DueReminderItem } from '../domain/reminders';
 import type {
   AppSettings,
   Habit,
@@ -47,9 +49,10 @@ interface HomeViewProps {
   shortcutsDisabled: boolean;
   showDemoBanner: boolean;
   hasPersonalHabits: boolean;
+  activeReminders: DueReminderItem[];
   onChangeViewMode: (mode: ViewMode) => void;
   onQuickToggle: (habit: Habit, date: string) => void;
-  onOpenPopover: (habit: Habit, date: string) => void;
+  onOpenPopover: (habit: Habit, date: string, prompt?: string) => void;
   onOpenDetail: (habitId: string) => void;
   onMoveHabit: (habitId: string, dir: 'up' | 'down', scopedIds: string[]) => void;
   onNewHabit: () => void;
@@ -57,6 +60,8 @@ interface HomeViewProps {
   onClearAllDemo: () => void;
   onRemoveDemoOnly: () => void;
   onDismissDemoBanner: () => void;
+  onAnswerReminder: (item: DueReminderItem) => void;
+  onDismissReminder: (fireKey: string) => void;
 }
 
 function useVisibleDayCount(): number {
@@ -101,6 +106,7 @@ export function HomeView({
   shortcutsDisabled,
   showDemoBanner,
   hasPersonalHabits,
+  activeReminders,
   onChangeViewMode,
   onQuickToggle,
   onOpenPopover,
@@ -111,6 +117,8 @@ export function HomeView({
   onClearAllDemo,
   onRemoveDemoOnly,
   onDismissDemoBanner,
+  onAnswerReminder,
+  onDismissReminder,
 }: HomeViewProps) {
   const visibleCount = useVisibleDayCount();
   const [endOffsetDays, setEndOffsetDays] = useState(0); // 0 = ends at today; negative = past
@@ -263,6 +271,10 @@ export function HomeView({
     if (streak >= 2) {
       metaParts.push(`${streak}d seguidos`);
     }
+    const remSummary = formatReminderSummary(habit.reminders);
+    if (remSummary && metaParts.length < 2) {
+      metaParts.push(remSummary);
+    }
 
     return (
       <div key={habit.id} className="habit-row">
@@ -335,6 +347,56 @@ export function HomeView({
 
   return (
     <div>
+      {activeReminders.length > 0 ? (
+        <section className="reminder-stack" aria-label="Lembretes do momento">
+          {activeReminders.map((item) => (
+            <div key={item.fireKey} className="reminder-prompt-card">
+              <div className="reminder-prompt-main">
+                <span
+                  className="reminder-prompt-icon"
+                  style={
+                    item.habit
+                      ? { backgroundColor: habitColorVar(item.habit.color) }
+                      : undefined
+                  }
+                >
+                  <Bell size={14} />
+                </span>
+                <div className="reminder-prompt-copy">
+                  <div className="reminder-prompt-head">
+                    <strong>{item.title}</strong>
+                    <span className="reminder-prompt-time tabular">{item.time}</span>
+                  </div>
+                  <p className="reminder-prompt-text">{item.prompt}</p>
+                  {item.progressNote ? (
+                    <p className="reminder-prompt-progress tabular">{item.progressNote}</p>
+                  ) : null}
+                </div>
+              </div>
+              <div className="reminder-prompt-actions">
+                {item.habit ? (
+                  <button
+                    type="button"
+                    className="demo-banner-btn is-primary"
+                    onClick={() => onAnswerReminder(item)}
+                  >
+                    Responder
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="demo-banner-dismiss"
+                  aria-label="Dispensar lembrete"
+                  onClick={() => onDismissReminder(item.fireKey)}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
+
       {showDemoBanner ? (
         <aside className="demo-banner" aria-label="Modo exemplo">
           <div className="demo-banner-copy">

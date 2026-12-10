@@ -10,6 +10,7 @@ import {
   type HabitColorKey,
   type HabitEntry,
   type HabitFrequency,
+  type HabitReminder,
   type HabitType,
   type TargetType,
   type TimeOfDay,
@@ -27,6 +28,20 @@ export interface HabitDraft {
   targetType?: TargetType;
   unit?: string;
   quickStep?: number;
+  reminders?: HabitReminder[];
+}
+
+function cleanReminders(reminders?: HabitReminder[]): HabitReminder[] | undefined {
+  if (!reminders || reminders.length === 0) return undefined;
+  const cleaned = reminders
+    .filter((r) => Boolean(r.id && r.time))
+    .map((r) => ({
+      id: r.id,
+      time: r.time.trim(),
+      message: r.message?.trim() || undefined,
+      enabled: Boolean(r.enabled),
+    }));
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function generateHabitId(): string {
@@ -55,6 +70,7 @@ export async function createHabit(draft: HabitDraft): Promise<Habit> {
       draft.type === 'numeric' && draft.quickStep && draft.quickStep > 0
         ? draft.quickStep
         : undefined,
+    reminders: cleanReminders(draft.reminders),
     sortOrder: maxOrder + 1,
     archived: false,
     createdAt: todayKey(),
@@ -84,6 +100,7 @@ export async function updateHabit(id: string, draft: HabitDraft): Promise<void> 
         draft.type === 'numeric' && draft.quickStep && draft.quickStep > 0
           ? draft.quickStep
           : undefined,
+      reminders: cleanReminders(draft.reminders),
     };
 
     await db.habits.put(updated);

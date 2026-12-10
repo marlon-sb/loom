@@ -1106,6 +1106,11 @@
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   gap: 6px;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.numeric-input-box:focus-within {
+  border-color: var(--accent);
 }
 
 .numeric-input {
@@ -1116,6 +1121,10 @@
   font-family: var(--font-display);
   font-size: 1.08rem;
   font-weight: 700;
+  outline: none;
+}
+
+.numeric-input:focus-visible {
   outline: none;
 }
 
@@ -2064,4 +2073,237 @@
   .backup-actions-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ==========================================================================
+   Reminders UI (In-App Prompts, Multi-Time Slot Editor, Settings & Push)
+   ========================================================================== */
+
+.reminder-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.reminder-prompt-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card), var(--inner-highlight);
+  animation: popoverIn 200ms var(--ease-out);
+}
+
+.reminder-prompt-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  flex: 1;
+  min-width: 210px;
+}
+
+.reminder-prompt-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.reminder-prompt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.reminder-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.reminder-prompt-time {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ink-tertiary);
+}
+
+.reminder-prompt-text {
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.reminder-prompt-progress {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-tertiary);
+  margin-top: 2px;
+}
+
+.reminder-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.popover-prompt-callout {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border-left: 3px solid var(--pill-color, var(--accent));
+  font-size: 0.85rem;
+  color: var(--ink-primary);
+  line-height: 1.42;
+}
+
+.reminders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.reminder-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reminder-slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.time-input {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.time-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.reminder-msg-input {
+  padding: 7px 10px;
+  font-size: 0.83rem;
+}
+
+.reminder-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.toggle-switch.is-sm {
+  width: 36px;
+  height: 22px;
+}
+
+.toggle-switch.is-sm .toggle-switch-knob {
+  width: 16px;
+  height: 16px;
+  top: 3px;
+  left: 3px;
+}
+
+.toggle-switch.is-sm.is-on .toggle-switch-knob {
+  transform: translateX(14px);
+}
+
+.setting-row-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.setting-row-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.daily-reminder-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.push-worker-box {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.push-worker-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  text-align: left;
+}
+
+.push-worker-toggle:hover {
+  background-color: var(--bg-hover);
+}
+
+.push-worker-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.push-worker-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background-color: var(--bg-surface);
 }
