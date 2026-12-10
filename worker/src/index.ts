@@ -119,6 +119,35 @@ function buildDeepLink(appUrl: string, habitId: string, prompt: string): string 
   return url.toString();
 }
 
+const SUB_INDEX_KEY = 'sub_index';
+
+async function readSubIndex(kv: KVNamespace): Promise<string[]> {
+  const raw = await kv.get(SUB_INDEX_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function addToSubIndex(kv: KVNamespace, subKey: string): Promise<void> {
+  const keys = await readSubIndex(kv);
+  if (!keys.includes(subKey)) {
+    keys.push(subKey);
+    await kv.put(SUB_INDEX_KEY, JSON.stringify(keys));
+  }
+}
+
+async function removeFromSubIndex(kv: KVNamespace, subKey: string): Promise<void> {
+  const keys = await readSubIndex(kv);
+  const next = keys.filter((k) => k !== subKey);
+  if (next.length !== keys.length) {
+    await kv.put(SUB_INDEX_KEY, JSON.stringify(next));
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -142,6 +171,7 @@ export default {
         updatedAt: new Date().toISOString(),
       };
       await env.LOOM_PUSH_KV.put(key, JSON.stringify(record));
+      await addToSubIndex(env.LOOM_PUSH_KV, key);
       return jsonResponse({ ok: true });
     }
 
@@ -150,6 +180,7 @@ export default {
       if (endpoint) {
         const key = `sub:${await hashEndpoint(endpoint)}`;
         await env.LOOM_PUSH_KV.delete(key);
+        await removeFromSubIndex(env.LOOM_PUSH_KV, key);
       }
       return jsonResponse({ ok: true });
     }
@@ -181,11 +212,14 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     configureVapid(env);
     const now = new Date();
-    const list = await env.LOOM_PUSH_KV.list({ prefix: 'sub:' });
+    const subKeys = await readSubIndex(env.LOOM_PUSH_KV);
 
-    for (const item of list.keys) {
-      const raw = await env.LOOM_PUSH_KV.get(item.name);
-      if (!raw) continue;
+    for (const subKey of subKeys) {
+      const raw = await env.LOOM_PUSH_KV.get(subKey);
+      if (!raw) {
+        await removeFromSubIndex(env.LOOM_PUSH_KV, subKey);
+        continue;
+      }
       let schedule: StoredSchedule;
       try {
         schedule = JSON.parse(raw) as StoredSchedule;
@@ -205,7 +239,8 @@ export default {
         } catch (err: unknown) {
           const statusCode = (err as { statusCode?: number })?.statusCode;
           if (statusCode === 404 || statusCode === 410) {
-            await env.LOOM_PUSH_KV.delete(item.name);
+            await env.LOOM_PUSH_KV.delete(subKey);
+            await removeFromSubIndex(env.LOOM_PUSH_KV, subKey);
           }
         }
       };
@@ -231,7 +266,7 @@ export default {
 
         for (const rem of habit.reminders) {
           if (rem.time !== timeHHMM) continue;
-          const dedupeKey = `fired:${item.name}:${dateKey}:${habit.id}:${rem.id}`;
+          const dedupeKey = `fired:${subKey}:${dateKey}:${habit.id}:${rem.id}`;
           await sendOrPrune(
             {
               title: `Loom · ${habit.name}`,
@@ -259,7 +294,7 @@ export default {
           isSyncedToday && schedule.dailyReminder.pendingCount > 0
             ? `${schedule.dailyReminder.message} Faltam ${schedule.dailyReminder.pendingCount} hábito(s) hoje.`
             : schedule.dailyReminder.message;
-        const dedupeKey = `fired:${item.name}:${dateKey}:daily`;
+        const dedupeKey = `fired:${subKey}:${dateKey}:daily`;
         await sendOrPrune(
           {
             title: 'Loom · Revisão diária',
