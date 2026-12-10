@@ -106,9 +106,9 @@ function getLocalParts(now: Date, timeZone: string): {
 
 function configureVapid(env: Env): void {
   webpush.setVapidDetails(
-    env.VAPID_SUBJECT || 'mailto:loom@example.com',
-    env.VAPID_PUBLIC_KEY,
-    env.VAPID_PRIVATE_KEY,
+    (env.VAPID_SUBJECT || 'mailto:loom@example.com').trim(),
+    (env.VAPID_PUBLIC_KEY || '').trim(),
+    (env.VAPID_PRIVATE_KEY || '').trim(),
   );
 }
 
@@ -157,7 +157,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/vapid-public-key') {
-      return jsonResponse({ publicKey: env.VAPID_PUBLIC_KEY });
+      return jsonResponse({ publicKey: (env.VAPID_PUBLIC_KEY || '').trim() });
     }
 
     if (request.method === 'POST' && url.pathname === '/sync') {

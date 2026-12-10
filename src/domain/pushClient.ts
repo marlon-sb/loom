@@ -74,13 +74,31 @@ export async function showLocalNotification(options: {
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = window.atob(base64);
+  const cleaned = base64String.trim().replace(/\s+/g, '');
+  if (!cleaned || !/^[A-Za-z0-9\-_]+=*$/.test(cleaned)) {
+    throw new Error(
+      'A VAPID_PUBLIC_KEY salva no Worker está inválida (contém espaços ou caracteres incorretos). Reenvie os segredos no Wrangler.',
+    );
+  }
+  const padding = '='.repeat((4 - (cleaned.length % 4)) % 4);
+  const base64 = (cleaned + padding).replace(/-/g, '+').replace(/_/g, '/');
+  let raw: string;
+  try {
+    raw = window.atob(base64);
+  } catch {
+    throw new Error(
+      'A VAPID_PUBLIC_KEY salva no Worker não é uma chave VAPID válida. Reenvie VAPID_PUBLIC_KEY no Wrangler.',
+    );
+  }
   const buffer = new ArrayBuffer(raw.length);
   const output = new Uint8Array(buffer);
   for (let i = 0; i < raw.length; i++) {
     output[i] = raw.charCodeAt(i);
+  }
+  if (output.length !== 65) {
+    throw new Error(
+      'A VAPID_PUBLIC_KEY do Worker parece incompleta. Reenvie a Public Key completa gerada pelo web-push.',
+    );
   }
   return output;
 }
