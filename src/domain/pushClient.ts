@@ -281,7 +281,14 @@ export async function sendTestPushWorker(workerUrl: string): Promise<void> {
     }),
   });
   if (!res.ok) {
-    throw new Error('Falha ao enviar notificação de teste pelo Worker.');
+    let detail = '';
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data?.error) detail = `: ${data.error}`;
+    } catch {
+      // Ignore JSON parse error
+    }
+    throw new Error(`Falha ao enviar notificação de teste pelo Worker${detail}`);
   }
 }
 

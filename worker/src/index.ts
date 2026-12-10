@@ -1,4 +1,9 @@
-import webpush from 'web-push';
+import {
+  sendWebPush,
+  WebPushHttpError,
+  type VapidConfig,
+  type WebPushSubscription,
+} from './webpush';
 
 interface Env {
   LOOM_PUSH_KV: KVNamespace;
@@ -8,7 +13,7 @@ interface Env {
 }
 
 interface StoredSchedule {
-  subscription: webpush.PushSubscription;
+  subscription: WebPushSubscription;
   timezone: string;
   appUrl: string;
   today: string;
@@ -104,12 +109,12 @@ function getLocalParts(now: Date, timeZone: string): {
   }
 }
 
-function configureVapid(env: Env): void {
-  webpush.setVapidDetails(
-    (env.VAPID_SUBJECT || 'mailto:loom@example.com').trim(),
-    (env.VAPID_PUBLIC_KEY || '').trim(),
-    (env.VAPID_PRIVATE_KEY || '').trim(),
-  );
+function getVapidConfig(env: Env): VapidConfig {
+  return {
+    subject: (env.VAPID_SUBJECT || 'mailto:loom@example.com').trim(),
+    publicKey: (env.VAPID_PUBLIC_KEY || '').trim(),
+    privateKey: (env.VAPID_PRIVATE_KEY || '').trim(),
+  };
 }
 
 function buildDeepLink(appUrl: string, habitId: string, prompt: string): string {
@@ -154,63 +159,68 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    const url = new URL(request.url);
+    try {
+      const url = new URL(request.url);
 
-    if (request.method === 'GET' && url.pathname === '/vapid-public-key') {
-      return jsonResponse({ publicKey: (env.VAPID_PUBLIC_KEY || '').trim() });
-    }
-
-    if (request.method === 'POST' && url.pathname === '/sync') {
-      const payload = (await request.json()) as StoredSchedule;
-      if (!payload?.subscription?.endpoint) {
-        return jsonResponse({ error: 'Missing subscription endpoint' }, 400);
+      if (request.method === 'GET' && url.pathname === '/vapid-public-key') {
+        return jsonResponse({ publicKey: (env.VAPID_PUBLIC_KEY || '').trim() });
       }
-      const key = `sub:${await hashEndpoint(payload.subscription.endpoint)}`;
-      const record: StoredSchedule = {
-        ...payload,
-        updatedAt: new Date().toISOString(),
-      };
-      await env.LOOM_PUSH_KV.put(key, JSON.stringify(record));
-      await addToSubIndex(env.LOOM_PUSH_KV, key);
-      return jsonResponse({ ok: true });
-    }
 
-    if (request.method === 'POST' && url.pathname === '/unsubscribe') {
-      const { endpoint } = (await request.json()) as { endpoint?: string };
-      if (endpoint) {
-        const key = `sub:${await hashEndpoint(endpoint)}`;
-        await env.LOOM_PUSH_KV.delete(key);
-        await removeFromSubIndex(env.LOOM_PUSH_KV, key);
+      if (request.method === 'POST' && url.pathname === '/sync') {
+        const payload = (await request.json()) as StoredSchedule;
+        if (!payload?.subscription?.endpoint) {
+          return jsonResponse({ error: 'Missing subscription endpoint' }, 400);
+        }
+        const key = `sub:${await hashEndpoint(payload.subscription.endpoint)}`;
+        const record: StoredSchedule = {
+          ...payload,
+          updatedAt: new Date().toISOString(),
+        };
+        await env.LOOM_PUSH_KV.put(key, JSON.stringify(record));
+        await addToSubIndex(env.LOOM_PUSH_KV, key);
+        return jsonResponse({ ok: true });
       }
-      return jsonResponse({ ok: true });
-    }
 
-    if (request.method === 'POST' && url.pathname === '/test') {
-      const { subscription, appUrl } = (await request.json()) as {
-        subscription?: webpush.PushSubscription;
-        appUrl?: string;
-      };
-      if (!subscription?.endpoint) {
-        return jsonResponse({ error: 'Missing subscription' }, 400);
+      if (request.method === 'POST' && url.pathname === '/unsubscribe') {
+        const { endpoint } = (await request.json()) as { endpoint?: string };
+        if (endpoint) {
+          const key = `sub:${await hashEndpoint(endpoint)}`;
+          await env.LOOM_PUSH_KV.delete(key);
+          await removeFromSubIndex(env.LOOM_PUSH_KV, key);
+        }
+        return jsonResponse({ ok: true });
       }
-      configureVapid(env);
-      await webpush.sendNotification(
-        subscription,
-        JSON.stringify({
-          title: 'Loom · Teste de notificação',
-          body: 'Tudo certo! Seus lembretes em segundo plano estão ativos.',
-          tag: 'loom-test',
-          url: appUrl || 'https://marlon-sb.github.io/loom/',
-        }),
-      );
-      return jsonResponse({ ok: true });
-    }
 
-    return jsonResponse({ status: 'Loom Push Worker online' });
+      if (request.method === 'POST' && url.pathname === '/test') {
+        const { subscription, appUrl } = (await request.json()) as {
+          subscription?: WebPushSubscription;
+          appUrl?: string;
+        };
+        if (!subscription?.endpoint) {
+          return jsonResponse({ error: 'Missing subscription' }, 400);
+        }
+        await sendWebPush(
+          subscription,
+          {
+            title: 'Loom · Teste de notificação',
+            body: 'Tudo certo! Seus lembretes em segundo plano estão ativos.',
+            tag: 'loom-test',
+            url: appUrl || 'https://marlon-sb.github.io/loom/',
+          },
+          getVapidConfig(env),
+        );
+        return jsonResponse({ ok: true });
+      }
+
+      return jsonResponse({ status: 'Loom Push Worker online' });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Erro interno no Push Worker.';
+      return jsonResponse({ error: message }, 500);
+    }
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    configureVapid(env);
+    const vapid = getVapidConfig(env);
     const now = new Date();
     const subKeys = await readSubIndex(env.LOOM_PUSH_KV);
 
@@ -234,11 +244,10 @@ export default {
         const alreadySent = await env.LOOM_PUSH_KV.get(dedupeKey);
         if (alreadySent) return;
         try {
-          await webpush.sendNotification(schedule.subscription, JSON.stringify(payload));
+          await sendWebPush(schedule.subscription, payload, vapid);
           await env.LOOM_PUSH_KV.put(dedupeKey, '1', { expirationTtl: 60 * 60 * 36 });
         } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 404 || statusCode === 410) {
+          if (err instanceof WebPushHttpError && (err.statusCode === 404 || err.statusCode === 410)) {
             await env.LOOM_PUSH_KV.delete(subKey);
             await removeFromSubIndex(env.LOOM_PUSH_KV, subKey);
           }
