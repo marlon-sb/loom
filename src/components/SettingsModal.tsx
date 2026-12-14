@@ -28,6 +28,7 @@ import { habitColorVar } from '../domain/colors';
 import { todayKey } from '../domain/dates';
 import { exportRemindersIcs } from '../domain/ics';
 import {
+  checkPushHealth,
   getNotificationPermission,
   isPushSupported,
   normalizeWorkerUrl,
@@ -37,7 +38,9 @@ import {
   subscribePushWorker,
   syncPushSchedule,
   unsubscribePushWorker,
+  verifyAndHealPushConnection,
   type BrowserNotificationPermission,
+  type PushHealthReport,
 } from '../domain/pushClient';
 import { isValidTimeHHMM } from '../domain/reminders';
 import type {
@@ -47,6 +50,23 @@ import type {
   HabitStats,
   ThemeMode,
 } from '../domain/types';
+
+function formatPushTimestamp(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const now = new Date();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) return `hoje às ${hh}:${mm}`;
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mo = String(date.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mo} às ${hh}:${mm}`;
+}
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -92,6 +112,8 @@ export function SettingsModal({
   const [workerUrlDraft, setWorkerUrlDraft] = useState(settings.pushServerUrl);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
+  const [pushHealth, setPushHealth] = useState<PushHealthReport | null>(null);
+  const [pushChecking, setPushChecking] = useState(false);
   const [showPushSetup, setShowPushSetup] = useState(
     Boolean(settings.pushEnabled || settings.pushServerUrl),
   );
@@ -117,6 +139,94 @@ export function SettingsModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  const pushCheckInputsRef = useRef({ habits, statsByHabitId, settings, onNotify });
+  useEffect(() => {
+    pushCheckInputsRef.current = { habits, statsByHabitId, settings, onNotify };
+  }, [habits, statsByHabitId, settings, onNotify]);
+
+  // Verify live browser subscription + Worker status whenever Push is enabled
+  useEffect(() => {
+    if (!settings.pushEnabled || !settings.pushServerUrl.trim()) return;
+    let cancelled = false;
+
+    const inspect = async () => {
+      setPushChecking(true);
+      try {
+        const snap = pushCheckInputsRef.current;
+        const result = await verifyAndHealPushConnection(
+          settings.pushServerUrl,
+          snap.habits,
+          snap.statsByHabitId,
+          snap.settings,
+        );
+        if (cancelled) return;
+        setPushHealth(result.health);
+        setNotifPermission(result.health.permission);
+        if (result.healed) {
+          snap.onNotify('Conexão Web Push restaurada automaticamente.');
+        }
+      } finally {
+        if (!cancelled) setPushChecking(false);
+      }
+    };
+
+    void inspect();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.pushEnabled, settings.pushServerUrl]);
+
+  const pushStatusSummary = useMemo(() => {
+    if (!settings.pushEnabled) return null;
+    if (pushChecking && !pushHealth) {
+      return {
+        tone: 'warn' as const,
+        label: 'Verificando conexão neste aparelho...',
+      };
+    }
+    if (!pushHealth) return null;
+    if (pushHealth.permission !== 'granted') {
+      return {
+        tone: 'error' as const,
+        label: 'Permissão de notificação desativada neste navegador',
+      };
+    }
+    if (!pushHealth.localSubscribed) {
+      return {
+        tone: 'error' as const,
+        label: 'Inscrição push desconectada — toque em Reconectar',
+      };
+    }
+    if (pushHealth.subscriptionGone) {
+      return {
+        tone: 'error' as const,
+        label: 'Inscrição expirada no servidor — toque em Reconectar',
+      };
+    }
+    if (pushHealth.workerVersion !== null && pushHealth.workerActive === false) {
+      return {
+        tone: 'warn' as const,
+        label: 'Aguardando sincronização com o Worker',
+      };
+    }
+    if (pushHealth.workerReachable && pushHealth.workerVersion === null) {
+      return {
+        tone: 'warn' as const,
+        label: 'Conectado · Atualização disponível para o Worker',
+      };
+    }
+    if (!pushHealth.workerReachable) {
+      return {
+        tone: 'warn' as const,
+        label: 'Inscrito neste aparelho · Worker inacessível agora',
+      };
+    }
+    return {
+      tone: 'ok' as const,
+      label: 'Conectado e protegido neste aparelho',
+    };
+  }, [settings.pushEnabled, pushChecking, pushHealth]);
 
   const handleRequestNotifications = async () => {
     const result = await requestNotificationPermission();
@@ -176,18 +286,29 @@ export function SettingsModal({
     setPushBusy(true);
     try {
       const cleanUrl = normalizeWorkerUrl(workerUrlDraft);
-      await subscribePushWorker(cleanUrl);
+      const subResult = await subscribePushWorker(cleanUrl, {
+        forceRefresh: settings.pushEnabled,
+      });
       const nextSettings: AppSettings = {
         ...settings,
         pushEnabled: true,
         pushServerUrl: cleanUrl,
       };
       await onUpdateSettings({ pushEnabled: true, pushServerUrl: cleanUrl });
-      const synced = await syncPushSchedule(cleanUrl, habits, statsByHabitId, nextSettings);
+      const syncResult = await syncPushSchedule(
+        cleanUrl,
+        habits,
+        statsByHabitId,
+        nextSettings,
+        { force: true, previousEndpoint: subResult.previousEndpoint },
+      );
       setNotifPermission(getNotificationPermission());
+      setPushHealth(await checkPushHealth(cleanUrl));
       onNotify(
-        synced
-          ? 'Web Push ativado e horários sincronizados.'
+        syncResult.ok
+          ? settings.pushEnabled
+            ? 'Web Push reconectado e horários sincronizados.'
+            : 'Web Push ativado e horários sincronizados.'
           : 'Web Push inscrito, mas a sincronização inicial falhou.',
       );
     } catch (err) {
@@ -205,6 +326,7 @@ export function SettingsModal({
     try {
       await unsubscribePushWorker(settings.pushServerUrl);
       await onUpdateSettings({ pushEnabled: false });
+      setPushHealth(null);
       onNotify('Web Push em segundo plano desativado.');
     } finally {
       setPushBusy(false);
@@ -215,12 +337,26 @@ export function SettingsModal({
     setPushBusy(true);
     setPushError(null);
     try {
-      await sendTestPushWorker(settings.pushServerUrl || workerUrlDraft);
-      onNotify('Push de teste disparado pelo Worker.');
+      const targetUrl = settings.pushServerUrl || workerUrlDraft;
+      const result = await sendTestPushWorker(targetUrl, {
+        habits,
+        statsByHabitId,
+        settings,
+      });
+      setPushHealth(await checkPushHealth(targetUrl));
+      onNotify(
+        result.recovered
+          ? 'Inscrição renovada automaticamente e push de teste enviado!'
+          : 'Push de teste disparado pelo Worker.',
+      );
     } catch (err) {
       setPushError(
         err instanceof Error ? err.message : 'Falha ao enviar push de teste.',
       );
+      const targetUrl = settings.pushServerUrl || workerUrlDraft;
+      if (targetUrl.trim()) {
+        setPushHealth(await checkPushHealth(targetUrl));
+      }
     } finally {
       setPushBusy(false);
     }
@@ -481,7 +617,11 @@ export function SettingsModal({
                   <Cloud size={15} />
                   <span>
                     Web Push em segundo plano{' '}
-                    {settings.pushEnabled ? '· Ativo' : '(Cloudflare Worker)'}
+                    {settings.pushEnabled
+                      ? pushStatusSummary?.tone === 'error'
+                        ? '· Atenção'
+                        : '· Ativo'
+                      : '(Cloudflare Worker)'}
                   </span>
                 </span>
                 <span className="field-label-hint">
@@ -496,6 +636,55 @@ export function SettingsModal({
                     bloqueada, publique o mini Worker gratuito da pasta <code>worker/</code>{' '}
                     do repositório e cole a URL abaixo.
                   </p>
+
+                  {pushStatusSummary ? (
+                    <div
+                      id="push-live-status"
+                      className={`push-status-card is-${pushStatusSummary.tone}`}
+                      role="status"
+                    >
+                      <div className="push-status-headline">
+                        <span className="push-status-dot" aria-hidden="true" />
+                        <span>{pushStatusSummary.label}</span>
+                      </div>
+
+                      {pushHealth ? (
+                        <div className="push-status-meta">
+                          {formatPushTimestamp(pushHealth.updatedAt) ? (
+                            <span>
+                              Sincronizado: {formatPushTimestamp(pushHealth.updatedAt)}
+                            </span>
+                          ) : null}
+                          {formatPushTimestamp(pushHealth.lastSentAt) ? (
+                            <span>
+                              Último envio: {formatPushTimestamp(pushHealth.lastSentAt)}
+                            </span>
+                          ) : null}
+                          {pushHealth.storagePersisted ? (
+                            <span>Armazenamento protegido</span>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {pushHealth?.workerReachable && pushHealth.workerVersion === null ? (
+                        <p className="push-status-note">
+                          Atualize a pasta <code>worker/</code> no Cloudflare (
+                          <code>git pull</code> e <code>npm run deploy</code>) para ativar a
+                          reconexão automática em segundo plano e alertas com prioridade alta.
+                        </p>
+                      ) : null}
+
+                      {pushHealth?.lastError &&
+                      (!pushHealth.lastSentAt ||
+                        (pushHealth.lastErrorAt &&
+                          pushHealth.lastErrorAt >= pushHealth.lastSentAt)) ? (
+                        <p className="push-status-error">
+                          Último aviso do Worker: {pushHealth.lastError}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <input
                     id="input-push-worker-url"
                     type="url"

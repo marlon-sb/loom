@@ -27,7 +27,11 @@ import {
   makeEntryId,
   todayKey,
 } from './domain/dates';
-import { showLocalNotification, syncPushSchedule } from './domain/pushClient';
+import {
+  showLocalNotification,
+  syncPushSchedule,
+  verifyAndHealPushConnection,
+} from './domain/pushClient';
 import {
   buildCheckinUrl,
   evaluateDueReminders,
@@ -336,14 +340,61 @@ export function App() {
     };
   }, [habits, statsByHabitId, settings]);
 
+  const pushSnapshotRef = useRef<{
+    habits: Habit[] | undefined;
+    statsByHabitId: Record<string, HabitStats>;
+    settings: AppSettings;
+  }>({ habits, statsByHabitId, settings });
+
+  useEffect(() => {
+    pushSnapshotRef.current = { habits, statsByHabitId, settings };
+  }, [habits, statsByHabitId, settings]);
+
   // Automatically sync reminder schedule & today's completion state to optional Push Worker
   useEffect(() => {
     if (!habits || !settings.pushEnabled || !settings.pushServerUrl.trim()) return;
     const timer = window.setTimeout(() => {
-      void syncPushSchedule(settings.pushServerUrl, habits, statsByHabitId, settings);
+      void syncPushSchedule(settings.pushServerUrl, habits, statsByHabitId, settings, {
+        autoRecover: true,
+      });
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [habits, statsByHabitId, settings]);
+
+  // Verify and silently heal Web Push subscription on startup, app resume, and network recovery
+  const lastPushCheckRef = useRef<number>(0);
+  const hasLoadedData = habits !== undefined && entries !== undefined;
+  useEffect(() => {
+    if (!hasLoadedData || !settings.pushEnabled || !settings.pushServerUrl.trim()) return;
+
+    const runHealthCheck = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastPushCheckRef.current < 30_000) return;
+      lastPushCheckRef.current = nowMs;
+
+      const snap = pushSnapshotRef.current;
+      if (!snap.habits || !snap.settings.pushEnabled || !snap.settings.pushServerUrl.trim()) {
+        return;
+      }
+      void verifyAndHealPushConnection(
+        snap.settings.pushServerUrl,
+        snap.habits,
+        snap.statsByHabitId,
+        snap.settings,
+      );
+    };
+
+    runHealthCheck();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') runHealthCheck();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', runHealthCheck);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', runHealthCheck);
+    };
+  }, [hasLoadedData, settings.pushEnabled, settings.pushServerUrl]);
 
   const selectedHabit = useMemo(
     () => (selectedHabitId && habits ? habits.find((h) => h.id === selectedHabitId) : undefined),

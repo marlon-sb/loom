@@ -1,9 +1,16 @@
 import {
+  DEFAULT_REMINDER_WINDOW_MINUTES,
+  matchReminderWindow,
+  sanitizeDeviceId,
+} from './schedule';
+import {
   sendWebPush,
   WebPushHttpError,
   type VapidConfig,
   type WebPushSubscription,
 } from './webpush';
+
+export const WORKER_VERSION = 3;
 
 interface Env {
   LOOM_PUSH_KV: KVNamespace;
@@ -13,6 +20,8 @@ interface Env {
 }
 
 interface StoredSchedule {
+  deviceId?: string;
+  endpointHash?: string;
   subscription: WebPushSubscription;
   timezone: string;
   appUrl: string;
@@ -44,6 +53,10 @@ interface StoredSchedule {
     }[];
   }[];
   updatedAt: string;
+  subscriptionGone?: boolean;
+  lastSentAt?: string;
+  lastError?: string;
+  lastErrorAt?: string;
 }
 
 const CORS_HEADERS = {
@@ -51,6 +64,11 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
 };
+
+const DEAD_RECORD_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days so /status & /resubscribe can recover
+const REMINDER_PUSH_TTL_SECONDS = 60 * 60 * 4; // 4 hours
+const TEST_PUSH_TTL_SECONDS = 300; // 5 minutes
+const DEDUPE_TTL_SECONDS = 60 * 60 * 36; // 36 hours
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -124,6 +142,15 @@ function buildDeepLink(appUrl: string, habitId: string, prompt: string): string 
   return url.toString();
 }
 
+function countReminders(schedule: StoredSchedule): number {
+  let total = 0;
+  for (const h of schedule.habits ?? []) {
+    total += h.reminders?.length ?? 0;
+  }
+  if (schedule.dailyReminder?.enabled) total += 1;
+  return total;
+}
+
 const SUB_INDEX_KEY = 'sub_index';
 
 async function readSubIndex(kv: KVNamespace): Promise<string[]> {
@@ -131,7 +158,9 @@ async function readSubIndex(kv: KVNamespace): Promise<string[]> {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((k): k is string => typeof k === 'string')
+      : [];
   } catch {
     return [];
   }
@@ -145,11 +174,23 @@ async function addToSubIndex(kv: KVNamespace, subKey: string): Promise<void> {
   }
 }
 
-async function removeFromSubIndex(kv: KVNamespace, subKey: string): Promise<void> {
+async function removeFromSubIndex(kv: KVNamespace, subKeysToRemove: string[]): Promise<void> {
+  if (subKeysToRemove.length === 0) return;
+  const removeSet = new Set(subKeysToRemove);
   const keys = await readSubIndex(kv);
-  const next = keys.filter((k) => k !== subKey);
+  const next = keys.filter((k) => !removeSet.has(k));
   if (next.length !== keys.length) {
     await kv.put(SUB_INDEX_KEY, JSON.stringify(next));
+  }
+}
+
+async function readSchedule(kv: KVNamespace, key: string): Promise<StoredSchedule | null> {
+  const raw = await kv.get(key);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoredSchedule;
+  } catch {
+    return null;
   }
 }
 
@@ -163,32 +204,196 @@ export default {
       const url = new URL(request.url);
 
       if (request.method === 'GET' && url.pathname === '/vapid-public-key') {
-        return jsonResponse({ publicKey: (env.VAPID_PUBLIC_KEY || '').trim() });
+        return jsonResponse({
+          publicKey: (env.VAPID_PUBLIC_KEY || '').trim(),
+          workerVersion: WORKER_VERSION,
+        });
+      }
+
+      if (request.method === 'GET' && url.pathname === '/status') {
+        const deviceId = sanitizeDeviceId(url.searchParams.get('deviceId'));
+        const endpointHashParam = (url.searchParams.get('endpointHash') || '').trim();
+        const safeHash = /^[a-f0-9]{12,64}$/i.test(endpointHashParam) ? endpointHashParam : null;
+
+        let foundKey: string | null = null;
+        let record: StoredSchedule | null = null;
+
+        if (deviceId) {
+          const devKey = `sub:dev:${deviceId}`;
+          record = await readSchedule(env.LOOM_PUSH_KV, devKey);
+          if (record) foundKey = devKey;
+        }
+        if (!record && safeHash) {
+          const hashKey = `sub:${safeHash}`;
+          record = await readSchedule(env.LOOM_PUSH_KV, hashKey);
+          if (record) foundKey = hashKey;
+        }
+
+        if (!record || !foundKey) {
+          return jsonResponse({
+            workerVersion: WORKER_VERSION,
+            found: false,
+            active: false,
+            subscriptionGone: false,
+            endpointHash: null,
+            updatedAt: null,
+            lastSentAt: null,
+            lastError: null,
+            lastErrorAt: null,
+            reminderCount: 0,
+          });
+        }
+
+        const subKeys = await readSubIndex(env.LOOM_PUSH_KV);
+        const inIndex = subKeys.includes(foundKey);
+        const endpointHash =
+          record.endpointHash ||
+          (record.subscription?.endpoint
+            ? await hashEndpoint(record.subscription.endpoint)
+            : null);
+
+        return jsonResponse({
+          workerVersion: WORKER_VERSION,
+          found: true,
+          active: inIndex && !record.subscriptionGone,
+          subscriptionGone: Boolean(record.subscriptionGone),
+          endpointHash,
+          updatedAt: record.updatedAt || null,
+          lastSentAt: record.lastSentAt || null,
+          lastError: record.lastError || null,
+          lastErrorAt: record.lastErrorAt || null,
+          reminderCount: countReminders(record),
+        });
       }
 
       if (request.method === 'POST' && url.pathname === '/sync') {
-        const payload = (await request.json()) as StoredSchedule;
+        const payload = (await request.json()) as StoredSchedule & {
+          previousEndpoint?: string;
+        };
         if (!payload?.subscription?.endpoint) {
           return jsonResponse({ error: 'Missing subscription endpoint' }, 400);
         }
-        const key = `sub:${await hashEndpoint(payload.subscription.endpoint)}`;
+
+        const deviceId = sanitizeDeviceId(payload.deviceId);
+        const endpointHash = await hashEndpoint(payload.subscription.endpoint);
+        const key = deviceId ? `sub:dev:${deviceId}` : `sub:${endpointHash}`;
+
+        const existing = await readSchedule(env.LOOM_PUSH_KV, key);
+        const { previousEndpoint, ...cleanPayload } = payload;
+
         const record: StoredSchedule = {
-          ...payload,
+          ...cleanPayload,
+          deviceId: deviceId ?? undefined,
+          endpointHash,
           updatedAt: new Date().toISOString(),
+          subscriptionGone: false,
+          lastSentAt: existing?.lastSentAt,
+          lastError: undefined,
+          lastErrorAt: undefined,
         };
+
         await env.LOOM_PUSH_KV.put(key, JSON.stringify(record));
         await addToSubIndex(env.LOOM_PUSH_KV, key);
-        return jsonResponse({ ok: true });
+
+        // Remove any legacy endpoint-hashed keys for this same device/endpoint so pushes never duplicate
+        const obsoleteKeys: string[] = [];
+        if (deviceId) {
+          obsoleteKeys.push(`sub:${endpointHash}`);
+        }
+        if (previousEndpoint && previousEndpoint !== payload.subscription.endpoint) {
+          const prevHash = await hashEndpoint(previousEndpoint);
+          const prevKey = `sub:${prevHash}`;
+          if (prevKey !== key) obsoleteKeys.push(prevKey);
+        }
+        if (obsoleteKeys.length > 0) {
+          await Promise.all(obsoleteKeys.map((k) => env.LOOM_PUSH_KV.delete(k)));
+          await removeFromSubIndex(env.LOOM_PUSH_KV, obsoleteKeys);
+        }
+
+        return jsonResponse({
+          ok: true,
+          workerVersion: WORKER_VERSION,
+          endpointHash,
+        });
+      }
+
+      if (request.method === 'POST' && url.pathname === '/resubscribe') {
+        const body = (await request.json()) as {
+          deviceId?: string;
+          oldEndpoint?: string;
+          subscription?: WebPushSubscription;
+        };
+        if (!body?.subscription?.endpoint) {
+          return jsonResponse({ error: 'Missing subscription endpoint' }, 400);
+        }
+
+        const deviceId = sanitizeDeviceId(body.deviceId);
+        const newHash = await hashEndpoint(body.subscription.endpoint);
+        const targetKey = deviceId ? `sub:dev:${deviceId}` : `sub:${newHash}`;
+
+        let existingKey: string | null = null;
+        let existing = await readSchedule(env.LOOM_PUSH_KV, targetKey);
+        if (existing) {
+          existingKey = targetKey;
+        } else if (body.oldEndpoint) {
+          const oldKey = `sub:${await hashEndpoint(body.oldEndpoint)}`;
+          existing = await readSchedule(env.LOOM_PUSH_KV, oldKey);
+          if (existing) existingKey = oldKey;
+        }
+
+        if (!existing) {
+          return jsonResponse({
+            ok: true,
+            updated: false,
+            workerVersion: WORKER_VERSION,
+          });
+        }
+
+        const updated: StoredSchedule = {
+          ...existing,
+          deviceId: deviceId ?? existing.deviceId,
+          endpointHash: newHash,
+          subscription: body.subscription,
+          updatedAt: new Date().toISOString(),
+          subscriptionGone: false,
+          lastError: undefined,
+          lastErrorAt: undefined,
+        };
+
+        await env.LOOM_PUSH_KV.put(targetKey, JSON.stringify(updated));
+        await addToSubIndex(env.LOOM_PUSH_KV, targetKey);
+
+        if (existingKey && existingKey !== targetKey) {
+          await env.LOOM_PUSH_KV.delete(existingKey);
+          await removeFromSubIndex(env.LOOM_PUSH_KV, [existingKey]);
+        }
+
+        return jsonResponse({
+          ok: true,
+          updated: true,
+          workerVersion: WORKER_VERSION,
+          endpointHash: newHash,
+        });
       }
 
       if (request.method === 'POST' && url.pathname === '/unsubscribe') {
-        const { endpoint } = (await request.json()) as { endpoint?: string };
-        if (endpoint) {
-          const key = `sub:${await hashEndpoint(endpoint)}`;
-          await env.LOOM_PUSH_KV.delete(key);
-          await removeFromSubIndex(env.LOOM_PUSH_KV, key);
+        const { endpoint, deviceId: rawDeviceId } = (await request.json()) as {
+          endpoint?: string;
+          deviceId?: string;
+        };
+        const keysToDelete: string[] = [];
+        const deviceId = sanitizeDeviceId(rawDeviceId);
+        if (deviceId) {
+          keysToDelete.push(`sub:dev:${deviceId}`);
         }
-        return jsonResponse({ ok: true });
+        if (endpoint) {
+          keysToDelete.push(`sub:${await hashEndpoint(endpoint)}`);
+        }
+        if (keysToDelete.length > 0) {
+          await Promise.all(keysToDelete.map((k) => env.LOOM_PUSH_KV.delete(k)));
+          await removeFromSubIndex(env.LOOM_PUSH_KV, keysToDelete);
+        }
+        return jsonResponse({ ok: true, workerVersion: WORKER_VERSION });
       }
 
       if (request.method === 'POST' && url.pathname === '/test') {
@@ -199,20 +404,49 @@ export default {
         if (!subscription?.endpoint) {
           return jsonResponse({ error: 'Missing subscription' }, 400);
         }
-        await sendWebPush(
-          subscription,
-          {
-            title: 'Loom · Teste de notificação',
-            body: 'Tudo certo! Seus lembretes em segundo plano estão ativos.',
-            tag: 'loom-test',
-            url: appUrl || 'https://marlon-sb.github.io/loom/',
-          },
-          getVapidConfig(env),
-        );
-        return jsonResponse({ ok: true });
+        try {
+          await sendWebPush(
+            subscription,
+            {
+              title: 'Loom · Teste de notificação',
+              body: 'Tudo certo! Seus lembretes em segundo plano estão ativos.',
+              tag: 'loom-test',
+              url: appUrl || 'https://marlon-sb.github.io/loom/',
+            },
+            getVapidConfig(env),
+            TEST_PUSH_TTL_SECONDS,
+            'high',
+          );
+          return jsonResponse({ ok: true, workerVersion: WORKER_VERSION });
+        } catch (err: unknown) {
+          if (err instanceof WebPushHttpError) {
+            if (err.statusCode === 404 || err.statusCode === 410) {
+              return jsonResponse(
+                {
+                  error: err.message,
+                  code: 'subscription_gone',
+                  statusCode: err.statusCode,
+                },
+                410,
+              );
+            }
+            return jsonResponse(
+              {
+                error: err.message,
+                code: 'push_service_error',
+                statusCode: err.statusCode,
+              },
+              502,
+            );
+          }
+          throw err;
+        }
       }
 
-      return jsonResponse({ status: 'Loom Push Worker online' });
+      return jsonResponse({
+        status: 'Loom Push Worker online',
+        workerVersion: WORKER_VERSION,
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Erro interno no Push Worker.';
       return jsonResponse({ error: message }, 500);
@@ -225,57 +459,98 @@ export default {
     const subKeys = await readSubIndex(env.LOOM_PUSH_KV);
 
     for (const subKey of subKeys) {
-      const raw = await env.LOOM_PUSH_KV.get(subKey);
-      if (!raw) {
-        await removeFromSubIndex(env.LOOM_PUSH_KV, subKey);
+      const schedule = await readSchedule(env.LOOM_PUSH_KV, subKey);
+      if (!schedule) {
+        await removeFromSubIndex(env.LOOM_PUSH_KV, [subKey]);
         continue;
       }
-      let schedule: StoredSchedule;
-      try {
-        schedule = JSON.parse(raw) as StoredSchedule;
-      } catch {
+      if (schedule.subscriptionGone) {
+        await removeFromSubIndex(env.LOOM_PUSH_KV, [subKey]);
         continue;
       }
 
       const { dateKey, timeHHMM, weekday } = getLocalParts(now, schedule.timezone);
-      const isSyncedToday = schedule.today === dateKey;
+      let recordDirty = false;
+      let subscriptionDead = false;
 
       const sendOrPrune = async (payload: Record<string, unknown>, dedupeKey: string) => {
+        if (subscriptionDead) return;
         const alreadySent = await env.LOOM_PUSH_KV.get(dedupeKey);
         if (alreadySent) return;
+
         try {
-          await sendWebPush(schedule.subscription, payload, vapid);
-          await env.LOOM_PUSH_KV.put(dedupeKey, '1', { expirationTtl: 60 * 60 * 36 });
+          await sendWebPush(
+            schedule.subscription,
+            payload,
+            vapid,
+            REMINDER_PUSH_TTL_SECONDS,
+            'high',
+          );
+          await env.LOOM_PUSH_KV.put(dedupeKey, '1', { expirationTtl: DEDUPE_TTL_SECONDS });
+          schedule.lastSentAt = now.toISOString();
+          schedule.lastError = undefined;
+          schedule.lastErrorAt = undefined;
+          recordDirty = true;
         } catch (err: unknown) {
-          if (err instanceof WebPushHttpError && (err.statusCode === 404 || err.statusCode === 410)) {
-            await env.LOOM_PUSH_KV.delete(subKey);
-            await removeFromSubIndex(env.LOOM_PUSH_KV, subKey);
+          const errMessage =
+            err instanceof Error ? err.message.slice(0, 220) : 'Falha desconhecida no envio.';
+          schedule.lastError = errMessage;
+          schedule.lastErrorAt = now.toISOString();
+          recordDirty = true;
+
+          if (
+            err instanceof WebPushHttpError &&
+            (err.statusCode === 404 || err.statusCode === 410)
+          ) {
+            subscriptionDead = true;
+            schedule.subscriptionGone = true;
+            await env.LOOM_PUSH_KV.put(subKey, JSON.stringify(schedule), {
+              expirationTtl: DEAD_RECORD_TTL_SECONDS,
+            });
+            await removeFromSubIndex(env.LOOM_PUSH_KV, [subKey]);
           }
         }
       };
 
-      // 1. Per-habit multi-time reminders
-      for (const habit of schedule.habits) {
-        if (habit.frequency.kind === 'weekdays' && !habit.frequency.days.includes(weekday)) {
-          continue;
-        }
-        if (isSyncedToday && habit.todayState === 'rest') continue;
+      // 1. Per-habit multi-time reminders (with 5-minute catch-up window + midnight wrap)
+      for (const habit of schedule.habits ?? []) {
+        if (subscriptionDead) break;
 
-        if (schedule.smartSilenceCompleted && isSyncedToday) {
-          if (habit.todayState === 'skipped') continue;
-          if (habit.type === 'boolean' && habit.todayState === 'done') continue;
+        for (const rem of habit.reminders ?? []) {
+          if (subscriptionDead) break;
+
+          const win = matchReminderWindow(
+            rem.time,
+            dateKey,
+            timeHHMM,
+            weekday,
+            DEFAULT_REMINDER_WINDOW_MINUTES,
+          );
+          if (!win.matched) continue;
+
           if (
-            habit.type === 'numeric' &&
-            (habit.targetType ?? 'at_least') === 'at_least' &&
-            habit.todayState === 'done'
+            habit.frequency.kind === 'weekdays' &&
+            !habit.frequency.days.includes(win.effectiveWeekday)
           ) {
             continue;
           }
-        }
 
-        for (const rem of habit.reminders) {
-          if (rem.time !== timeHHMM) continue;
-          const dedupeKey = `fired:${subKey}:${dateKey}:${habit.id}:${rem.id}`;
+          const isSyncedForEffectiveDay = schedule.today === win.effectiveDateKey;
+          if (isSyncedForEffectiveDay && habit.todayState === 'rest') continue;
+
+          if (schedule.smartSilenceCompleted && isSyncedForEffectiveDay) {
+            if (habit.todayState === 'skipped') continue;
+            if (habit.type === 'boolean' && habit.todayState === 'done') continue;
+            if (
+              habit.type === 'numeric' &&
+              (habit.targetType ?? 'at_least') === 'at_least' &&
+              habit.todayState === 'done'
+            ) {
+              continue;
+            }
+          }
+
+          const dedupeKey = `fired:${subKey}:${win.effectiveDateKey}:${habit.id}:${rem.id}`;
           await sendOrPrune(
             {
               title: `Loom · ${habit.name}`,
@@ -290,29 +565,44 @@ export default {
         }
       }
 
-      // 2. Daily global summary reminder
-      if (schedule.dailyReminder?.enabled && schedule.dailyReminder.time === timeHHMM) {
-        if (
-          schedule.smartSilenceCompleted &&
-          isSyncedToday &&
-          schedule.dailyReminder.pendingCount === 0
-        ) {
-          continue;
-        }
-        const body =
-          isSyncedToday && schedule.dailyReminder.pendingCount > 0
-            ? `${schedule.dailyReminder.message} Faltam ${schedule.dailyReminder.pendingCount} hábito(s) hoje.`
-            : schedule.dailyReminder.message;
-        const dedupeKey = `fired:${subKey}:${dateKey}:daily`;
-        await sendOrPrune(
-          {
-            title: 'Loom · Revisão diária',
-            body,
-            tag: 'loom-daily-summary',
-            url: schedule.appUrl,
-          },
-          dedupeKey,
+      // 2. Daily global summary reminder (with 5-minute catch-up window + midnight wrap)
+      if (!subscriptionDead && schedule.dailyReminder?.enabled) {
+        const win = matchReminderWindow(
+          schedule.dailyReminder.time,
+          dateKey,
+          timeHHMM,
+          weekday,
+          DEFAULT_REMINDER_WINDOW_MINUTES,
         );
+        if (win.matched) {
+          const isSyncedForEffectiveDay = schedule.today === win.effectiveDateKey;
+          const shouldSilence =
+            schedule.smartSilenceCompleted &&
+            isSyncedForEffectiveDay &&
+            schedule.dailyReminder.pendingCount === 0;
+
+          if (!shouldSilence) {
+            const body =
+              isSyncedForEffectiveDay && schedule.dailyReminder.pendingCount > 0
+                ? `${schedule.dailyReminder.message} Faltam ${schedule.dailyReminder.pendingCount} hábito(s) hoje.`
+                : schedule.dailyReminder.message;
+            const dedupeKey = `fired:${subKey}:${win.effectiveDateKey}:daily`;
+            await sendOrPrune(
+              {
+                title: 'Loom · Revisão diária',
+                body,
+                tag: 'loom-daily-summary',
+                url: schedule.appUrl,
+              },
+              dedupeKey,
+            );
+          }
+        }
+      }
+
+      // Persist updated telemetry only when a push actually fired or errored (saves KV writes)
+      if (recordDirty && !subscriptionDead) {
+        await env.LOOM_PUSH_KV.put(subKey, JSON.stringify(schedule));
       }
     }
   },

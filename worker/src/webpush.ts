@@ -230,17 +230,20 @@ export class WebPushHttpError extends Error {
   }
 }
 
+export type WebPushUrgency = 'very-low' | 'low' | 'normal' | 'high';
+
 export async function sendWebPush(
   subscription: WebPushSubscription,
   payload: unknown,
   vapid: VapidConfig,
   ttlSeconds = 86400,
+  urgency: WebPushUrgency = 'high',
 ): Promise<void> {
   const authHeader = await buildVapidAuthorizationHeader(subscription.endpoint, vapid);
   const headers: Record<string, string> = {
     Authorization: authHeader,
     TTL: String(ttlSeconds),
-    Urgency: 'normal',
+    Urgency: urgency,
   };
 
   let body: Uint8Array<ArrayBuffer> | undefined;
