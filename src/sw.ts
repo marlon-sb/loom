@@ -247,12 +247,13 @@ self.addEventListener('push', (event) => {
         const title = payload.title || 'Loom — Lembrete de hábito';
         const body = payload.body || 'Hora de registrar seu progresso de hoje.';
         const icon = new URL('pwa-192x192.png', self.registration.scope).toString();
+        const badge = new URL('notification-badge.png', self.registration.scope).toString();
         const targetUrl = payload.url || self.registration.scope;
 
         await self.registration.showNotification(title, {
           body,
           icon,
-          badge: icon,
+          badge,
           tag: payload.tag || 'loom-reminder',
           renotify: true,
           data: {

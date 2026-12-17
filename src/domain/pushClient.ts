@@ -188,6 +188,7 @@ export async function showLocalNotification(options: {
   if (getNotificationPermission() !== 'granted') return false;
 
   const iconUrl = new URL('pwa-192x192.png', window.location.href).toString();
+  const badgeUrl = new URL('notification-badge.png', window.location.href).toString();
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
@@ -195,7 +196,7 @@ export async function showLocalNotification(options: {
         await reg.showNotification(options.title, {
           body: options.body,
           icon: iconUrl,
-          badge: iconUrl,
+          badge: badgeUrl,
           tag: options.tag,
           renotify: true,
           data: {
